@@ -1,11 +1,26 @@
+// --- THEME TOGGLE LOGIC ---
+const themeToggle = document.getElementById('themeToggle');
+const htmlElement = document.documentElement;
+
+// Initialize theme
+if (localStorage.getItem('theme') === 'dark' || (!('theme' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+    htmlElement.classList.add('dark');
+}
+
+themeToggle.addEventListener('click', () => {
+    htmlElement.classList.toggle('dark');
+    localStorage.setItem('theme', htmlElement.classList.contains('dark') ? 'dark' : 'light');
+});
+
+// --- CORE FORM & API LOGIC ---
 document.getElementById("form").addEventListener("submit", async function(e) {
     e.preventDefault();
 
-    document.getElementById("mainContainer").classList.add("active");
-
     const resultDiv = document.getElementById("result");
+    const loader = document.getElementById("loader");
     const submitBtn = document.querySelector("button[type='submit']");
 
+    // Gather Inputs
     let age = +document.getElementById("age").value;
     let gender = document.getElementById("gender").value;
     let height = +document.getElementById("height").value;
@@ -17,28 +32,21 @@ document.getElementById("form").addEventListener("submit", async function(e) {
     let time = document.getElementById("time").value;
     let restriction = document.getElementById("restriction").value;
 
-    //BMR Calculation
-    let bmr;
-    if (gender === "male") {
-        bmr = 10 * weight + 6.25 * height - 5 * age + 5;
-    } else {
-        bmr = 10 * weight + 6.25 * height - 5 * age - 161;
-    }
+    // BMR Calculation (Mifflin-St Jeor Equation)
+    let bmr = (gender === "male") 
+        ? (10 * weight) + (6.25 * height) - (5 * age) + 5 
+        : (10 * weight) + (6.25 * height) - (5 * age) - 161;
 
     let calories = Math.round(
-        goal === "loss" ? bmr * activity - 500 :
-        goal === "gain" ? bmr * activity + 500 :
-        bmr * activity
+        goal === "loss" ? (bmr * activity) - 500 :
+        goal === "gain" ? (bmr * activity) + 500 :
+        (bmr * activity)
     );
 
-    //Show loader INSIDE result
-    resultDiv.innerHTML = `
-      <div class="result-card" style="text-align:center;">
-        <div class="spinner"></div>
-        <p id="loadingText">Generating your plan...</p>
-      </div>
-    `;
-
+    // UI Feedback: Show Loader
+    loader.classList.remove('hidden');
+    loader.classList.add('flex');
+    resultDiv.innerHTML = "";
     submitBtn.disabled = true;
     submitBtn.innerText = "Generating… ⏳";
 
@@ -49,359 +57,201 @@ document.getElementById("form").addEventListener("submit", async function(e) {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                age,
-                gender,
-                height,
-                weight,
-                activity,
-                goal,
-                diet,
-                injury,
-                time,
+                age, gender, height, weight, activity, goal, diet, injury, time,
                 foodRestrictions: restriction,
                 calories
             })
         });
 
         if (!response.ok) throw new Error("Server error");
-
         const data = await response.json();
 
-        // Save multiple plans (history system)
-const existingPlans = JSON.parse(localStorage.getItem("fitnessPlans")) || [];
+        // History System
+        const existingPlans = JSON.parse(localStorage.getItem("fitnessPlans")) || [];
+        const newPlan = { id: Date.now(), data, calories, savedAt: new Date().toLocaleString() };
+        existingPlans.push(newPlan);
+        localStorage.setItem("fitnessPlans", JSON.stringify(existingPlans));
 
-const newPlan = {
-  id: Date.now(),
-  data: data,
-  calories: calories,
-  savedAt: new Date().toLocaleString()
-};
-
-existingPlans.push(newPlan);
-
-localStorage.setItem("fitnessPlans", JSON.stringify(existingPlans));
-
-        stopLoaderText();
-
-        //Render final result
         renderPlan(data, calories);
 
     } catch (error) {
         console.error(error);
-
-        stopLoaderText();
-
         resultDiv.innerHTML = `
-          <div class="result-card">
-            <p style="color:red; text-align:center;">
-              ❌ Something went wrong. Please try again.
-            </p>
-          </div>
+            <div class="bg-red-50 border border-red-200 text-red-700 p-6 rounded-3xl text-center">
+                ❌ Something went wrong. Please check your connection and try again.
+            </div>
         `;
     } finally {
+        loader.classList.add('hidden');
+        loader.classList.remove('flex');
         submitBtn.disabled = false;
         submitBtn.innerText = "Generate Plan";
+        stopLoaderText();
     }
 });
 
-document.getElementById("showHistory").addEventListener("click", () => {
-  const plans = JSON.parse(localStorage.getItem("fitnessPlans")) || [];
+// --- RENDERING FUNCTIONS (TAILWIND STYLE) ---
 
-  const historyDiv = document.getElementById("history");
-
-  if (plans.length === 0) {
-    historyDiv.innerHTML = "<p>No saved plans yet</p>";
-    return;
-  }
-
-  historyDiv.innerHTML = plans.map(plan => `
-    <div class="history-card">
-      <p><b>${plan.savedAt}</b></p>
-
-      <button type="button" onclick="loadPlan(${plan.id})">Load</button>
-<button type="button" onclick="deletePlan(${plan.id})">Delete</button>
-    </div>
-  `).join("");
-});
-
-
-//Render Full Plan
 function renderPlan(data, calories) {
-  document.getElementById("result").innerHTML = `
-    <div class="result-card" id="plan">
+    document.getElementById("result").innerHTML = `
+        <div id="plan" class="space-y-6 fade-up">
+            <div class="bg-brand text-white p-8 rounded-3xl shadow-xl text-center">
+                <h2 class="text-lg opacity-80 uppercase tracking-widest font-bold">Daily Target</h2>
+                <p class="text-5xl font-black mt-2">${calories} <span class="text-xl font-normal">kcal</span></p>
+                <button onclick="downloadPDF()" class="mt-6 bg-white text-brand px-6 py-2 rounded-full font-bold text-sm hover:bg-gray-100 transition-colors">
+                   📥 Download PDF Plan
+                </button>
+            </div>
 
-      <h2>🔥 Daily Calories</h2>
-      <p class="calories">${calories} kcal</p>
+            <div class="bg-white dark:bg-gray-800 p-6 rounded-3xl shadow-lg border border-gray-100 dark:border-gray-700">
+                <h3 class="text-xl font-bold mb-4 flex items-center gap-2">🥗 Meal Plan</h3>
+                <div class="grid grid-cols-1 gap-3">
+                    ${renderDietPlan(data?.mealPlan)}
+                </div>
+            </div>
 
-      <button id="downloadBtn" onclick="downloadPDF()">
-    Download PDF
-  </button>
+            <div class="space-y-4">
+                <h3 class="text-xl font-bold px-2 flex items-center gap-2">🏋️ Workout Schedule</h3>
+                ${renderWorkoutSchedule(data?.workoutPlan?.schedule || [])}
+            </div>
 
-      <div class="section">
-        <h3>🥗 Meal Plan</h3>
-        ${renderDietPlan(data?.mealPlan)}
-      </div>
-
-      <div class="section">
-        <h3>🏋️ Workout Plan</h3>
-        ${renderWorkoutSchedule(data?.workoutPlan?.schedule || [])}
-      </div>
-
-      <div class="section">
-        <h3>📝 Notes</h3>
-        <p>${data?.notes || "No additional notes"}</p>
-      </div>
-
-    </div>
-  `;
+            <div class="bg-yellow-50 dark:bg-yellow-900/20 p-6 rounded-3xl border border-yellow-100 dark:border-yellow-800">
+                <h3 class="font-bold text-yellow-800 dark:text-yellow-400 mb-2">📝 Personal Notes</h3>
+                <p class="text-sm italic">${data?.notes || "No additional notes provided."}</p>
+            </div>
+        </div>
+    `;
 }
 
 function renderDietPlan(mealPlan) {
-  if (!mealPlan) return "<p>No meal data available</p>";
+    if (!mealPlan) return "<p>No meal data available</p>";
+    const meals = [
+        { label: "Breakfast", data: mealPlan.breakfast, icon: "🌅" },
+        { label: "Lunch", data: mealPlan.lunch, icon: "☀️" },
+        { label: "Snacks", data: mealPlan.snacks, icon: "🍎" },
+        { label: "Dinner", data: mealPlan.dinner, icon: "🌙" }
+    ];
 
-  function renderMeal(title, meal) {
-    return `
-      <div class="meal-item">
-        <p>
-          <span>${title}:</span> ${meal?.name || "N/A"}
-        </p>
-        <p class="meal-meta">
-          Calories: ${meal?.calories || "-"} | 
-          Protein: ${meal?.protein || "-"}
-        </p>
-      </div>
-    `;
-  }
-
-  return `
-    ${renderMeal("Breakfast", mealPlan.breakfast)}
-    ${renderMeal("Lunch", mealPlan.lunch)}
-    ${renderMeal("Dinner", mealPlan.dinner)}
-    ${renderMeal("Snacks", mealPlan.snacks)}
-  `;
-}
-
-
-//Render Workout Days
-function renderWorkoutSchedule(schedule) {
-
-  if (schedule && schedule.length > 0) {
-
-    return schedule.map(day => {
-
-      let exercisesHTML = "";
-
-      if (day.exercises && day.exercises.length > 0) {
-        exercisesHTML = `
-          <ul>
-            ${day.exercises.map(ex => `
-              <li>
-                <strong>${ex.name}</strong><br>
-                ${ex.sets} sets × ${ex.reps} reps <br>
-                Rest: ${ex.rest}
-              </li>
-            `).join("")}
-          </ul>
-        `;
-      } else {
-        exercisesHTML = `<p>Rest Day 🛌</p>`;
-      }
-
-      return `
-        <div class="day-card">
-          <h4>${day.day} - ${day.focus}</h4>
-          <p><b>Warm-up:</b> ${day.warmup}</p>
-
-          <div>
-            <b>Exercises:</b>
-            ${exercisesHTML}
-          </div>
-
-          <p><b>Cooldown:</b> ${day.cooldown}</p>
+    return meals.map(m => `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-gray-50 dark:bg-gray-700/50 rounded-2xl border border-gray-100 dark:border-gray-600">
+            <div class="flex items-center gap-3">
+                <span class="text-2xl">${m.icon}</span>
+                <div>
+                    <p class="text-xs font-bold uppercase text-brand">${m.label}</p>
+                    <p class="font-medium">${m.data?.name || "N/A"}</p>
+                </div>
+            </div>
+            <div class="mt-2 sm:mt-0 text-right">
+                <span class="text-xs font-bold bg-white dark:bg-gray-800 px-3 py-1 rounded-full shadow-sm">
+                    ${m.data?.calories || "-"} kcal | P: ${m.data?.protein || "-"}
+                </span>
+            </div>
         </div>
-      `;
-    }).join("");
-  }
-
-  return `<p>⚠️ Workout data not available</p>`;
+    `).join("");
 }
 
+function renderWorkoutSchedule(schedule) {
+    if (!schedule || schedule.length === 0) return `<p class="p-4 text-center italic">Rest Day or No data</p>`;
 
-//Loader Text Animation
-let interval;
+    return schedule.map(day => `
+        <div class="bg-white dark:bg-gray-800 p-6 rounded-3xl shadow-md border border-gray-100 dark:border-gray-700">
+            <div class="flex justify-between items-start mb-4">
+                <h4 class="font-bold text-lg text-brand">${day.day}</h4>
+                <span class="px-3 py-1 bg-brand/10 text-brand text-xs font-bold rounded-full">${day.focus}</span>
+            </div>
+            
+            <p class="text-sm mb-4"><span class="opacity-60">Warm-up:</span> ${day.warmup}</p>
 
+            <div class="space-y-3">
+                ${day.exercises && day.exercises.length > 0 ? day.exercises.map(ex => `
+                    <div class="p-3 bg-gray-50 dark:bg-gray-700/30 rounded-xl border-l-4 border-brand">
+                        <p class="font-bold text-sm">${ex.name}</p>
+                        <p class="text-xs opacity-70">${ex.sets} sets × ${ex.reps} reps | Rest: ${ex.rest}</p>
+                    </div>
+                `).join("") : `<p class="text-center py-4 bg-gray-50 dark:bg-gray-700/30 rounded-xl">🛌 Rest Day</p>`}
+            </div>
+        </div>
+    `).join("");
+}
+
+// --- UTILITIES ---
+
+let loaderInterval;
 function startLoaderText() {
-  const messages = [
-    "Analyzing your body...",
-    "Creating your workout...",
-    "Planning your meals...",
-    "Almost done..."
-  ];
-
-  let i = 0;
-
-  interval = setInterval(() => {
+    const messages = ["Analyzing body stats...", "Calculating macros...", "Optimizing workouts...", "Finalizing plan..."];
+    let i = 0;
     const loaderText = document.getElementById("loadingText");
-    if (loaderText) {
-      loaderText.textContent = messages[i % messages.length];
-      i++;
-    }
-  }, 1500);
+    loaderInterval = setInterval(() => {
+        if (loaderText) loaderText.textContent = messages[i % messages.length];
+        i++;
+    }, 1500);
 }
 
 function stopLoaderText() {
-  clearInterval(interval);
+    clearInterval(loaderInterval);
 }
 
+document.getElementById("showHistory").addEventListener("click", () => {
+    const plans = JSON.parse(localStorage.getItem("fitnessPlans")) || [];
+    const historyDiv = document.getElementById("history");
+    
+    if (plans.length === 0) {
+        historyDiv.innerHTML = "<p class='text-sm text-center py-4'>No saved plans yet</p>";
+        return;
+    }
+
+    historyDiv.innerHTML = plans.map(plan => `
+        <div class="flex items-center justify-between p-3 bg-gray-100 dark:bg-gray-700 rounded-xl mb-2">
+            <p class="text-xs font-medium">${plan.savedAt}</p>
+            <div class="flex gap-2">
+                <button onclick="loadPlan(${plan.id})" class="text-xs bg-brand text-white px-3 py-1 rounded-lg">Load</button>
+                <button onclick="deletePlan(${plan.id})" class="text-xs bg-red-500 text-white px-3 py-1 rounded-lg">Del</button>
+            </div>
+        </div>
+    `).reverse().join("");
+});
+
 function loadPlan(id) {
-  event?.preventDefault();
-  const plans = JSON.parse(localStorage.getItem("fitnessPlans")) || [];
-
-  const selected = plans.find(p => p.id === id);
-
-  if (!selected) return;
-
-  renderPlan(selected.data, selected.calories);
+    const plans = JSON.parse(localStorage.getItem("fitnessPlans")) || [];
+    const selected = plans.find(p => p.id === id);
+    if (selected) renderPlan(selected.data, selected.calories);
 }
 
 function deletePlan(id) {
-  let plans = JSON.parse(localStorage.getItem("fitnessPlans")) || [];
-
-  plans = plans.filter(p => p.id !== id);
-
-  localStorage.setItem("fitnessPlans", JSON.stringify(plans));
-
-  // refresh history
-  document.getElementById("showHistory").click();
+    let plans = JSON.parse(localStorage.getItem("fitnessPlans")) || [];
+    plans = plans.filter(p => p.id !== id);
+    localStorage.setItem("fitnessPlans", JSON.stringify(plans));
+    document.getElementById("showHistory").click();
 }
 
-function downloadPDF() {
-const data = document.getElementById("plan");
+async function downloadPDF() {
+    const element = document.getElementById("plan");
 
-const calories = data.querySelector(".calories")?.innerText || "";
-const sections = data.querySelectorAll(".section");
+    const opt = {
+        margin: 10,
+        filename: 'Piyush-fitness-plan.pdf',
 
-let mealText = "";
-let workoutText = "";
-let notesText = "";
+        image: { 
+            type: 'png', // 🔥 FIX: better than jpeg
+            quality: 1
+        },
 
-sections.forEach(sec => {
-const title = sec.querySelector("h3")?.innerText || "";
-const text = sec.innerText;
+        html2canvas: { 
+            scale: 3, // 🔥 balanced (4 can lag)
+            useCORS: true,
+            backgroundColor: "#ffffff", // 🔥 VERY IMPORTANT
+            letterRendering: true
+        },
 
-if (title.includes("Meal")) mealText = text;
-else if (title.includes("Workout")) workoutText = text;
-else if (title.includes("Notes")) notesText = text;
+        jsPDF: { 
+            unit: 'mm', 
+            format: 'a4', 
+            orientation: 'portrait'
+        }
+    };
 
-});
+    // 🔥 force clean background before capture
+    element.style.backgroundColor = "#ffffff";
 
-const pdfContent = `
-
-
-
-  <h1 style="
-    text-align:center;
-    margin: 0 0 10px 0;
-    color: #00a86b;
-  ">
-    AI Fitness Planner
-  </h1>
-
-  <p style="
-    text-align:center;
-    font-size:12px;
-    margin: 0 0 10px 0;
-    color:#555;
-  ">
-    <a href="https://www.instagram.com/piyushsaini.in?igsh=MXRiZWl3c3Zua2ZoYg==" target="_blank">📸 Instagram</a> | <a href="https://m.youtube.com/@piyushsaini_in?fbclid=PAdGRleARR4oRleHRuA2FlbQIxMQBzcnRjBmFwcF9pZA8xMjQwMjQ1NzQyODc0MTQAAafamLJlmfA3WT6-WeEefCfd197MIWWETiHy9-wuzpRnsCwlXjtXhPUGoEoVTQ_aem_CYqjl70XbkfkgCpR0qISXA" target="_blank">▶ YouTube</a>
-  </p>
-
-  <hr style="margin:10px 0;"/>
-
-  <h2 style="margin:10px 0 5px;color: #000">🔥 Daily Calories</h2>
-  <p style="font-size:18px; font-weight:bold; margin:0 0 10px;">
-    ${calories}
-  </p>
-
-  <hr style="margin:10px 0;"/>
-
-  <h2 style="margin:10px 0 5px;">Meal Plan</h2>
-  <pre style="
-    white-space: pre-wrap;
-    background:#f5f5f5;
-    padding:12px;
-    border-radius:8px;
-    margin:0 0 10px;
-    color:#000;
-  ">${mealText}</pre>
-
-  <h2 style="
-    margin:10px 0 5px;
-    page-break-before: avoid;
-  ">
-    Workout Plan
-  </h2>
-
-  <pre style="
-    white-space: pre-wrap;
-    background:#f5f5f5;
-    padding:12px;
-    border-radius:8px;
-    margin:0 0 10px;
-    color:#000;
-  ">${workoutText}</pre>
-
-  ${notesText ? `
-    <h2 style="margin:10px 0 5px;">Notes</h2>
-    <pre style="
-      white-space: pre-wrap;
-      background:#f5f5f5;
-      padding:12px;
-      border-radius:8px;
-      margin:0;
-      color:#000;
-    ">${notesText}</pre>
-  ` : ""}
-
-</div>
-
-`;
-
-const tempDiv = document.createElement("div");
-tempDiv.innerHTML = pdfContent;
-document.body.appendChild(tempDiv);
-
-const opt = {
-margin: 0,
-filename: "piyush-fitness-plan.pdf",
-image: { type: "jpeg", quality: 1 },
-html2canvas: {
-scale: 3,
-backgroundColor: "#ffffff",
-scrollY: 0
-},
-jsPDF: {
-unit: "mm",
-format: "a4",
-orientation: "portrait"
-},
-pagebreak: {
-mode: ["css", "legacy"] // 🔥 FIXED
+    await html2pdf().set(opt).from(element).save();
 }
-};
-
-html2pdf().set(opt).from(tempDiv).save().then(() => {
-document.body.removeChild(tempDiv);
-});
-}
-
-window.addEventListener("scroll", () => {
-  const el = document.querySelector(".fade-up");
-
-  if (window.scrollY > 100) {
-    el.classList.add("hide");
-  } else {
-    el.classList.remove("hide");
-  }
-});
-
