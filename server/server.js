@@ -12,18 +12,27 @@ const progressRoutes = require("./src/routes/progressRoutes");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+function normalizeOrigin(origin) {
+  return origin?.trim().replace(/\/+$/, "");
+}
+
 const allowedOrigins = [
   process.env.CLIENT_URL,
   "http://localhost:5173",
   "http://127.0.0.1:5173"
-].filter(Boolean);
+]
+  .filter(Boolean)
+  .flatMap((origin) => origin.split(","))
+  .map(normalizeOrigin)
+  .filter(Boolean);
 
 connectDB();
 
 app.use(
   cors({
     origin(origin, callback) {
-      if (!origin || allowedOrigins.includes(origin)) {
+      if (!origin || allowedOrigins.includes(normalizeOrigin(origin))) {
         return callback(null, true);
       }
 
