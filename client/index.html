@@ -1,127 +1,16 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <title>AI Fitness Planner</title>
-  <link rel="stylesheet" href="style.css" />
-  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;500;700&display=swap" rel="stylesheet">
-</head>
-
-<body>
-<div class="navbar">
-  <div class="nav-title">Fitness Planner</div>
-  <div class="nav-sub">Achieve Your Best</div>
-</div>
-
-<div class="about fade-up">
-  <h2>What is this?</h2>
-  <p>
-    This AI Fitness Planner helps you generate a personalized workout and diet plan based on your body stats, lifestyle, and goals. 
-    Simply fill in your details like age, weight, activity level, and preferences, and get a customized plan instantly.
-  </p>
-</div>
-
-<div class="main" id="mainContainer">
-
-  <!-- LEFT -->
-  <div class="left">
-    <form id="form">
-
-      <input type="number" id="age" min="0" placeholder="Age" required>
-
-      <select id="gender" required>
-        <option value="" disabled selected hidden>Gender</option>
-        <option value="male">Male</option>
-        <option value="female">Female</option>
-      </select>
-
-      <input type="number" id="height" min="0" placeholder="Height (cm)" required>
-      <input type="number" id="weight" min="0" placeholder="Weight (kg)" required>
-
-      <select id="activity" required>
-        <option value="" disabled selected hidden>Activity level</option>
-        <option value="1.2">Sedentary</option>
-        <option value="1.375">Light Activity</option>
-        <option value="1.55">Moderate</option>
-        <option value="1.725">Heavy</option>
-      </select>
-
-      <select id="goal" required>
-        <option value="" disabled selected hidden>Your goal</option>
-        <option value="maintain">Maintain</option>
-        <option value="loss">Weight Loss</option>
-        <option value="gain">Weight Gain</option>
-      </select>
-
-      <select id="diet" required>
-        <option value="" disabled selected hidden>Food Preference</option> 
-        <option value="veg">Vegetarian</option>
-        <option value="nonveg">Non-Veg</option>
-        <option value="keto">Keto</option>
-      </select>
-
-      <h3>Constraints</h3>
-
-      <select id="injury" required>
-        <option value="" disabled selected hidden>Any past injury</option>
-        <option value="none">No Injury</option>
-        <option value="back">Back Pain</option>
-        <option value="knee">Knee Pain</option>
-      </select>
-
-      <select id="time" required>
-        <option value="" disabled selected hidden>Workout time</option>
-        <option value="15">15 min</option>
-        <option value="30">30 min</option>
-        <option value="60">60 min</option>
-      </select>
-
-      <input type="text" id="restriction" placeholder="Food restrictions">
-
-      <button type="submit">Generate Plan</button>
-      <button id="showHistory" type="button">Show History</button>
-
-      <div id="history"></div>
-
-    </form>
-  </div>
-
-  <!-- RIGHT -->
-  <div class="right">
-
-    <div id="loader" style="display: none;">
-      <div class="spinner"></div>
-      <p>Generating Plan...</p>
-    </div>
-
-    <div id="result"></div>
-
-  </div>
-
-</div>
-
-<footer class="footer">
-  <div class="footer-content">
-
-    <p class="footer-title">Connect with me</p>
-
-    <div class="footer-links">
-      <a href="https://mail.google.com/mail/?view=cm&fs=1&to=piyushsainio33@gmail.com" target="_blank">
-  📧 Email
-</a>
-      <a href="https://www.instagram.com/piyushsaini.in?igsh=MXRiZWl3c3Zua2ZoYg==" target="_blank">📸 Instagram</a>
-      <a href="https://m.youtube.com/@piyushsaini_in?fbclid=PAdGRleARR4oRleHRuA2FlbQIxMQBzcnRjBmFwcF9pZA8xMjQwMjQ1NzQyODc0MTQAAafamLJlmfA3WT6-WeEefCfd197MIWWETiHy9-wuzpRnsCwlXjtXhPUGoEoVTQ_aem_CYqjl70XbkfkgCpR0qISXA" target="_blank">▶ YouTube</a>
-    </div>
-
-    <p class="footer-copy">© 2026 Fitness Planner</p>
-
-  </div>
-</footer>
-
-<!-- PDF libs -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
-
-<script src="script.js"></script>
-
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI Fitness Planner</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
 </html>
