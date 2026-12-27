@@ -36,7 +36,8 @@ function getTransporter() {
 }
 
 async function sendPasswordResetEmail({ to, token }) {
-  const clientUrl = (process.env.CLIENT_URL || "https://fitness-planner-ai.netlify.app").replace(/\/+$/, "");
+  const clientUrl = (process.env.CLIENT_URL || "https://fitness-planner-ai.netlify.app")
+  .split(",")[0].trim().replace(/\/+$/, ""); // a comma-separated value would break the link
   const resetUrl = `${clientUrl}/reset-password?token=${encodeURIComponent(token)}`;
 
   await getTransporter().sendMail({
