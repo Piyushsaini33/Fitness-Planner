@@ -9,7 +9,17 @@ const logger = require("./src/utils/logger");
 
 const PORT = process.env.PORT || 3000;
 
+function validateProductionConfig() {
+  if (process.env.NODE_ENV !== "production") return;
+
+  const missing = ["JWT_SECRET", "MONGO_URI"].filter((key) => !process.env[key]?.trim());
+  if (missing.length) {
+    throw new Error(`Missing required production environment variables: ${missing.join(", ")}`);
+  }
+}
+
 async function start() {
+  validateProductionConfig();
   await connectDB();
   const app = createApp();
 
