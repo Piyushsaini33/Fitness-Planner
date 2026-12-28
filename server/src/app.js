@@ -17,7 +17,7 @@ function normalizeOrigin(origin) {
 
 function createApp() {
   const app = express();
-  app.set("trust proxy", 1); // otherwise users can share one rate limit behind Render
+  app.set("trust proxy", 1);
   const allowedOrigins = [
     process.env.CLIENT_URL,
     "http://localhost:5173",
@@ -82,3 +82,4 @@ function createApp() {
 }
 
 module.exports = createApp;
+
