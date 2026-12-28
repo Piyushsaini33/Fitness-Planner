@@ -3,4 +3,7 @@ node_modules/
 dist/
 *.log
 *.err
-ai-service
+ai-service/.env
+ai-service/data/
+ai-service/.venv/
+**/__pycache__/
