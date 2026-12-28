@@ -23,6 +23,11 @@ const profileFields = {
 
 const savedProfileSchema = z.object(profileFields).partial().strict();
 
+const planProfilePatchSchema = z.object({
+  ...profileFields,
+  calories: numberFromInput(z.number().int().min(800).max(6000))
+}).partial().strict();
+
 const planProfileSchema = z.object({
   ...profileFields,
   calories: numberFromInput(z.number().int().min(800).max(6000))
@@ -30,5 +35,6 @@ const planProfileSchema = z.object({
 
 module.exports = {
   savedProfileSchema,
+  planProfilePatchSchema,
   planProfileSchema
 };
