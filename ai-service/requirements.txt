@@ -3,6 +3,7 @@ uvicorn[standard]>=0.30
 python-dotenv>=1.0
 pypdf>=5.0
 langchain-core>=0.3
+langchain-text-splitters>=1.0
 langchain-google-genai>=2.0
 langchain-mongodb>=0.6
 pymongo>=4.9
