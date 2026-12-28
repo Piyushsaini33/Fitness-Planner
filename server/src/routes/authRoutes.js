@@ -19,6 +19,6 @@ router.post("/login", authLimiter, login);
 router.get("/me", protect, getMe);
 router.patch("/profile", protect, validate(savedProfileSchema), updateProfile);
 router.post("/forgot-password", passwordResetLimiter, forgotPassword);
-router.post("/reset-password", resetPassword);
+router.post("/reset-password", passwordResetLimiter, resetPassword);
 
 module.exports = router;
