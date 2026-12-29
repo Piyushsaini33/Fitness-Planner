@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
-from pymongo import MongoClient
+from pymongo import MongoClient, UpdateOne
 
 from .chunking import load_and_chunk
 from .config import (
@@ -61,6 +61,17 @@ def to_document(chunk: dict, embedding: list[float]) -> dict:
     }
 
 
+def upsert_operations(documents: list[dict]) -> list[UpdateOne]:
+    return [
+        UpdateOne(
+            {"chunk_id": doc["chunk_id"]},
+            {"$setOnInsert": doc},
+            upsert=True,
+        )
+        for doc in documents
+    ]
+
+
 _RETRY_DELAY_RE = re.compile(r"retryDelay':\s*'(\d+(?:\.\d+)?)s'")
 _DAILY_QUOTA_RE = re.compile(r"per day limit exceeded", re.IGNORECASE)
 
@@ -91,6 +102,7 @@ def embed_with_retry(embeddings, texts: list[str]) -> list[list[float]]:
 def ingest(limit: int | None = None, batch_size: int = BATCH_SIZE,
            data_dir: Path | None = None) -> dict:
     chunks = load_and_chunk(data_dir)
+    sources = sorted({c["metadata"]["source"] for c in chunks})
     chunks, removed = filter_chunks(chunks)
     log.info("loaded %d chunks, filtered out %d: %s",
              len(chunks) + sum(removed.values()), sum(removed.values()),
@@ -101,8 +113,11 @@ def ingest(limit: int | None = None, batch_size: int = BATCH_SIZE,
     client = MongoClient(MONGO_URI)
     coll = client[RAG_DB_NAME][RAG_COLLECTION]
 
+    # Existing Atlas data has no duplicate chunk_id values, so this index
+    # makes the deterministic identity safe even if two ingests overlap.
+    coll.create_index("chunk_id", unique=True, name="uniq_chunk_id")
+
     # remove chunks from files that are no longer in data/
-    sources = sorted({c["metadata"]["source"] for c in chunks})
     stale = coll.delete_many({"source": {"$nin": sources}})
     log.info("removed %d stale chunks from deleted files", stale.deleted_count)
 
@@ -125,8 +140,8 @@ def ingest(limit: int | None = None, batch_size: int = BATCH_SIZE,
         docs = [to_document(c, v) for c, v in zip(batch, vectors)]
         if any(len(v) != EMBEDDING_DIM for v in vectors):
             raise ValueError("embedding dimension mismatch")
-        coll.insert_many(docs, ordered=False)
-        inserted += len(docs)
+        result = coll.bulk_write(upsert_operations(docs), ordered=False)
+        inserted += result.upserted_count
         log.info("inserted %d/%d", inserted, len(pending))
 
     client.close()

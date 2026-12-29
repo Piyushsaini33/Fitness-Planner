@@ -1,0 +1,131 @@
+"""Atlas retrieval and answers grounded only in retrieved PDF chunks."""
+
+from __future__ import annotations
+
+import re
+
+from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
+from pymongo import MongoClient
+
+from .config import (
+    EMBEDDING_DIM,
+    EMBEDDING_MODEL,
+    GEMINI_API_KEY,
+    LLM_MODEL,
+    MONGO_URI,
+    RAG_COLLECTION,
+    RAG_DB_NAME,
+    VECTOR_INDEX,
+    WEAK_EVIDENCE_THRESHOLD,
+)
+
+RESULT_LIMIT = 5
+NUM_CANDIDATES = 50
+
+
+def is_quota_error(error: Exception) -> bool:
+    status = getattr(error, "status_code", None) or getattr(error, "code", None)
+    message = str(error).casefold()
+    return status == 429 or any(token in message for token in (
+        "resource_exhausted", "quota", "rate limit", "too many requests",
+    ))
+
+
+def query_embedder():
+    return GoogleGenerativeAIEmbeddings(
+        model=EMBEDDING_MODEL,
+        google_api_key=GEMINI_API_KEY,
+        task_type="RETRIEVAL_QUERY",
+        output_dimensionality=EMBEDDING_DIM,
+    )
+
+
+def retrieve_chunks(question: str) -> list[dict]:
+    if not MONGO_URI:
+        raise RuntimeError("MongoDB is not configured")
+    vector = query_embedder().embed_query(question)
+    client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=10_000)
+    try:
+        collection = client[RAG_DB_NAME][RAG_COLLECTION]
+        pipeline = [
+            {
+                "$vectorSearch": {
+                    "index": VECTOR_INDEX,
+                    "path": "embedding",
+                    "queryVector": vector,
+                    "numCandidates": NUM_CANDIDATES,
+                    "limit": RESULT_LIMIT,
+                }
+            },
+            {
+                "$project": {
+                    "_id": 0,
+                    "text": 1,
+                    "source": 1,
+                    "page": 1,
+                    "score": {"$meta": "vectorSearchScore"},
+                }
+            },
+        ]
+        return list(collection.aggregate(pipeline, maxTimeMS=15_000))
+    finally:
+        client.close()
+
+
+def _response_text(response) -> str:
+    content = getattr(response, "content", response)
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        return "\n".join(
+            block.get("text", "") for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        ).strip()
+    return str(content).strip()
+
+
+def generate_grounded_answer(question: str, chunks: list[dict]) -> str:
+    if not LLM_MODEL:
+        raise RuntimeError("LLM_MODEL is not configured")
+    context = "\n\n".join(
+        f"[{index}] {chunk.get('source', 'Unknown PDF')} page {chunk.get('page', '?')}:\n{chunk['text']}"
+        for index, chunk in enumerate(chunks, start=1)
+    )
+    prompt = (
+        "Answer the question using only the source excerpts below. Do not use prior "
+        "knowledge or add unsupported facts. If the excerpts do not answer the "
+        "question, say that the available sources do not provide enough information. "
+        "Cite each factual claim with the excerpt number, such as [1]. Do not give "
+        "medical, injury, diagnosis, treatment, or eating-disorder advice.\n\n"
+        f"SOURCE EXCERPTS:\n{context}\n\nQUESTION:\n{question}"
+    )
+    model = ChatGoogleGenerativeAI(
+        model=LLM_MODEL,
+        api_key=GEMINI_API_KEY,
+        temperature=0,
+    )
+    return _response_text(model.invoke(prompt))
+
+
+def is_weak_evidence(chunks: list[dict], threshold: float = WEAK_EVIDENCE_THRESHOLD) -> bool:
+    return not chunks or max(float(chunk.get("score", 0)) for chunk in chunks) < threshold
+
+
+def source_payload(chunks: list[dict]) -> list[dict]:
+    sources = []
+    seen = set()
+    for chunk in chunks:
+        title = str(chunk.get("source", "Unknown PDF"))
+        page = int(chunk.get("page", 0))
+        key = (title, page)
+        if key not in seen:
+            seen.add(key)
+            sources.append({"title": title, "page": page})
+    return sources
+
+
+def references_are_grounded(answer: str, chunk_count: int) -> bool:
+    refs = [int(value) for value in re.findall(r"\[(\d+)\]", answer)]
+    if answer.strip().casefold().startswith("the available sources do not provide enough information"):
+        return True
+    return bool(refs) and all(1 <= ref <= chunk_count for ref in refs)
