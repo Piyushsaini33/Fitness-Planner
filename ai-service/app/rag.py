@@ -21,6 +21,14 @@ from .config import (
 
 RESULT_LIMIT = 5
 NUM_CANDIDATES = 50
+_CITATION_GROUP_RE = re.compile(r"\[(\d+(?:(?:\s*,\s*|\s*-\s*)\d+)*)\]")
+_NUMBERED_BRACKET_RE = re.compile(r"\[[^\]]*\d[^\]]*\]")
+_MODEL_REFUSAL_RE = re.compile(
+    r"\b(?:not enough information|insufficient information|cannot answer .*? from the (?:provided|available) (?:sources|excerpts)|"
+    r"(?:provided|available) (?:sources|excerpts) (?:do not|don't|cannot|can't) (?:provide|contain|answer|support)|"
+    r"(?:i\s+)?(?:cannot|can't|am unable to) (?:answer|provide|help))\b",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def is_quota_error(error: Exception) -> bool:
@@ -95,7 +103,8 @@ def generate_grounded_answer(question: str, chunks: list[dict]) -> str:
         "Answer the question using only the source excerpts below. Do not use prior "
         "knowledge or add unsupported facts. If the excerpts do not answer the "
         "question, say that the available sources do not provide enough information. "
-        "Cite each factual claim with the excerpt number, such as [1]. Do not give "
+        "Cite each factual claim with the excerpt number. Use one number per bracket, "
+        "such as [1][2], never group numbers in one bracket. Do not give "
         "medical, injury, diagnosis, treatment, or eating-disorder advice.\n\n"
         f"SOURCE EXCERPTS:\n{context}\n\nQUESTION:\n{question}"
     )
@@ -124,8 +133,37 @@ def source_payload(chunks: list[dict]) -> list[dict]:
     return sources
 
 
+def is_model_refusal(answer: str) -> bool:
+    return bool(_MODEL_REFUSAL_RE.search(answer.strip()))
+
+
+def cited_chunk_indices(answer: str, chunk_count: int) -> list[int] | None:
+    groups = list(_CITATION_GROUP_RE.finditer(answer))
+    numbered_brackets = list(_NUMBERED_BRACKET_RE.finditer(answer))
+    if not groups or len(groups) != len(numbered_brackets):
+        return None
+
+    indices = set()
+    for group in groups:
+        for part in re.split(r"\s*,\s*", group.group(1)):
+            if "-" in part:
+                bounds = re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*", part)
+                if not bounds:
+                    return None
+                start, end = map(int, bounds.groups())
+                if start > end or end - start > chunk_count:
+                    return None
+                indices.update(range(start, end + 1))
+            else:
+                indices.add(int(part))
+
+    if not indices or min(indices) < 1 or max(indices) > chunk_count:
+        return None
+    return sorted(indices)
+
+
 def references_are_grounded(answer: str, chunk_count: int) -> bool:
-    refs = [int(value) for value in re.findall(r"\[(\d+)\]", answer)]
-    if answer.strip().casefold().startswith("the available sources do not provide enough information"):
+    indices = cited_chunk_indices(answer, chunk_count)
+    if indices is not None:
         return True
-    return bool(refs) and all(1 <= ref <= chunk_count for ref in refs)
+    return is_model_refusal(answer) and not _NUMBERED_BRACKET_RE.search(answer)

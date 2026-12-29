@@ -1,4 +1,5 @@
 import hmac
+import logging
 
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
@@ -6,15 +7,17 @@ from pydantic import BaseModel, Field
 from .config import AI_SERVICE_SECRET, WEAK_EVIDENCE_THRESHOLD
 from .rag import (
     generate_grounded_answer,
+    cited_chunk_indices,
     is_quota_error,
+    is_model_refusal,
     is_weak_evidence,
-    references_are_grounded,
     retrieve_chunks,
     source_payload,
 )
 from .safety import is_sensitive_question
 
 app = FastAPI(title="FitMind AI Service")
+logger = logging.getLogger("ai-service.ask")
 
 
 class AskRequest(BaseModel):
@@ -45,15 +48,29 @@ def ask(payload: AskRequest, x_service_secret: str | None = Header(default=None,
     try:
         chunks = retrieve_chunks(question)
         if is_weak_evidence(chunks, WEAK_EVIDENCE_THRESHOLD):
+            top_score = max((float(chunk.get("score", 0)) for chunk in chunks), default=0.0)
+            logger.info(
+                "ask refusal path=low_score top_score=%.4f threshold=%.2f",
+                top_score,
+                WEAK_EVIDENCE_THRESHOLD,
+            )
             return {
                 "answer": "The available sources do not provide enough information to answer that question.",
                 "sources": [],
             }
         answer = generate_grounded_answer(question, chunks)
-        if not references_are_grounded(answer, len(chunks)):
+        if is_model_refusal(answer):
+            logger.info("ask refusal path=model_refused")
+            return {"answer": answer, "sources": []}
+
+        cited_indices = cited_chunk_indices(answer, len(chunks))
+        if cited_indices is None:
+            logger.info("ask refusal path=bad_citation")
             answer = "The available sources do not provide enough information to answer that question."
-            chunks = []
-        return {"answer": answer, "sources": source_payload(chunks)}
+            return {"answer": answer, "sources": []}
+
+        cited_chunks = [chunks[index - 1] for index in cited_indices]
+        return {"answer": answer, "sources": source_payload(cited_chunks)}
     except Exception as error:
         if is_quota_error(error):
             raise HTTPException(

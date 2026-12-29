@@ -1,6 +1,10 @@
+import logging
+
+import pytest
 from fastapi.testclient import TestClient
 
 from app import main
+from app.rag import cited_chunk_indices, references_are_grounded
 
 
 client = TestClient(main.app)
@@ -33,16 +37,18 @@ def test_sensitive_question_is_blocked_before_retrieval(monkeypatch):
     assert called is False
 
 
-def test_weak_evidence_returns_no_answer_sources_or_llm_call(monkeypatch):
+def test_weak_evidence_returns_no_answer_sources_or_llm_call_and_logs_path(monkeypatch, caplog):
     headers = authorized(monkeypatch)
     monkeypatch.setattr(main, "WEAK_EVIDENCE_THRESHOLD", 0.55)
     monkeypatch.setattr(main, "retrieve_chunks", lambda _question: [{"text": "weak", "source": "guide.pdf", "page": 4, "score": 0.3}])
     monkeypatch.setattr(main, "generate_grounded_answer", lambda *_: (_ for _ in ()).throw(AssertionError("LLM should not run")))
 
-    response = client.post("/ask", headers=headers, json={"question": "What activity is recommended?"})
+    with caplog.at_level(logging.INFO, logger="ai-service.ask"):
+        response = client.post("/ask", headers=headers, json={"question": "What activity is recommended?"})
     assert response.status_code == 200
     assert response.json()["sources"] == []
     assert "not provide enough information" in response.json()["answer"]
+    assert "path=low_score" in caplog.text
 
 
 def test_ask_returns_grounded_answer_and_pdf_sources(monkeypatch):
@@ -73,6 +79,81 @@ def test_invalid_citation_is_replaced_with_insufficient_evidence(monkeypatch):
     assert response.status_code == 200
     assert response.json()["sources"] == []
     assert "not provide enough information" in response.json()["answer"]
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ("Claim [1].", [1]),
+    ("Claim [1][3].", [1, 3]),
+    ("Claim [1, 3].", [1, 3]),
+    ("Claim [1-3].", [1, 2, 3]),
+])
+def test_supported_citation_formats_are_grounded(answer, expected):
+    assert references_are_grounded(answer, 3)
+    assert cited_chunk_indices(answer, 3) == expected
+
+
+@pytest.mark.parametrize("answer", [
+    "Claim [4].",
+    "Claim [1, 4].",
+    "Claim [1-4].",
+    "Claim [3-1].",
+    "Claim [1, x].",
+])
+def test_nonexistent_or_malformed_citations_are_rejected(answer):
+    assert not references_are_grounded(answer, 3)
+    assert cited_chunk_indices(answer, 3) is None
+
+
+def test_model_refusal_with_nonexistent_citation_is_not_grounded():
+    assert not references_are_grounded("Insufficient information from these sources [4].", 3)
+
+
+def test_sources_include_only_cited_chunks(monkeypatch):
+    headers = authorized(monkeypatch)
+    monkeypatch.setattr(main, "WEAK_EVIDENCE_THRESHOLD", 0.55)
+    monkeypatch.setattr(main, "retrieve_chunks", lambda _question: [
+        {"text": "First", "source": "one.pdf", "page": 1, "score": 0.9},
+        {"text": "Second", "source": "two.pdf", "page": 2, "score": 0.9},
+        {"text": "Third", "source": "three.pdf", "page": 3, "score": 0.9},
+    ])
+    monkeypatch.setattr(main, "generate_grounded_answer", lambda *_: "Claims [1, 3].")
+
+    response = client.post("/ask", headers=headers, json={"question": "What activity is recommended?"})
+    assert response.status_code == 200
+    assert response.json()["sources"] == [
+        {"title": "one.pdf", "page": 1},
+        {"title": "three.pdf", "page": 3},
+    ]
+
+
+def test_model_refusal_returns_no_sources_and_logs_path(monkeypatch, caplog):
+    headers = authorized(monkeypatch)
+    monkeypatch.setattr(main, "WEAK_EVIDENCE_THRESHOLD", 0.55)
+    monkeypatch.setattr(main, "retrieve_chunks", lambda _question: [
+        {"text": "Source", "source": "guide.pdf", "page": 2, "score": 0.9}
+    ])
+    monkeypatch.setattr(main, "generate_grounded_answer", lambda *_: "The available sources do not provide enough information to answer that question.")
+
+    with caplog.at_level(logging.INFO, logger="ai-service.ask"):
+        response = client.post("/ask", headers=headers, json={"question": "What activity is recommended?"})
+    assert response.status_code == 200
+    assert response.json()["sources"] == []
+    assert "path=model_refused" in caplog.text
+
+
+def test_bad_citation_logs_path(monkeypatch, caplog):
+    headers = authorized(monkeypatch)
+    monkeypatch.setattr(main, "WEAK_EVIDENCE_THRESHOLD", 0.55)
+    monkeypatch.setattr(main, "retrieve_chunks", lambda _question: [
+        {"text": "Source text", "source": "guide.pdf", "page": 6, "score": 0.82}
+    ])
+    monkeypatch.setattr(main, "generate_grounded_answer", lambda *_: "Unsupported statement [9].")
+
+    with caplog.at_level(logging.INFO, logger="ai-service.ask"):
+        response = client.post("/ask", headers=headers, json={"question": "What activity is recommended?"})
+    assert response.status_code == 200
+    assert response.json()["sources"] == []
+    assert "path=bad_citation" in caplog.text
 
 
 def test_quota_error_returns_clear_429(monkeypatch):
