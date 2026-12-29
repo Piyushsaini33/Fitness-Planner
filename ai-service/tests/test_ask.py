@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.rag import cited_chunk_indices, references_are_grounded
+from app.rag import cited_source_indices, group_chunks_by_source, references_are_grounded
 
 
 client = TestClient(main.app)
@@ -89,7 +89,7 @@ def test_invalid_citation_is_replaced_with_insufficient_evidence(monkeypatch):
 ])
 def test_supported_citation_formats_are_grounded(answer, expected):
     assert references_are_grounded(answer, 3)
-    assert cited_chunk_indices(answer, 3) == expected
+    assert cited_source_indices(answer, 3) == expected
 
 
 @pytest.mark.parametrize("answer", [
@@ -101,7 +101,7 @@ def test_supported_citation_formats_are_grounded(answer, expected):
 ])
 def test_nonexistent_or_malformed_citations_are_rejected(answer):
     assert not references_are_grounded(answer, 3)
-    assert cited_chunk_indices(answer, 3) is None
+    assert cited_source_indices(answer, 3) is None
 
 
 def test_model_refusal_with_nonexistent_citation_is_not_grounded():
@@ -123,6 +123,41 @@ def test_sources_include_only_cited_chunks(monkeypatch):
     assert response.json()["sources"] == [
         {"title": "one.pdf", "page": 1},
         {"title": "three.pdf", "page": 3},
+    ]
+
+
+def test_ask_citations_match_collapsed_source_list(monkeypatch):
+    headers = authorized(monkeypatch)
+    monkeypatch.setattr(main, "WEAK_EVIDENCE_THRESHOLD", 0.55)
+    chunks = [
+        {"text": f"part {index}", "source": "guide.pdf", "page": 1, "score": 0.9}
+        for index in (1, 2)
+    ] + [
+        {"text": f"part {index}", "source": "guide.pdf", "page": page, "score": 0.9}
+        for index, page in ((3, 2), (4, 2), (5, 3))
+    ]
+    monkeypatch.setattr(main, "retrieve_chunks", lambda _question: chunks)
+    monkeypatch.setattr(main, "generate_grounded_answer", lambda _question, sources: (
+        "source_count=" + str(len(sources)) + " cite [1][3]."
+    ))
+
+    response = client.post("/ask", headers=headers, json={"question": "What activity is recommended?"})
+    assert response.status_code == 200
+    assert response.json()["sources"] == [
+        {"title": "guide.pdf", "page": 1},
+        {"title": "guide.pdf", "page": 3},
+    ]
+
+
+def test_group_chunks_by_source_collapses_same_pdf_page():
+    grouped = group_chunks_by_source([
+        {"text": "first", "source": "guide.pdf", "page": 2},
+        {"text": "second", "source": "guide.pdf", "page": 2},
+        {"text": "third", "source": "guide.pdf", "page": 3},
+    ])
+    assert grouped == [
+        {"title": "guide.pdf", "page": 2, "text": "first\n\nsecond"},
+        {"title": "guide.pdf", "page": 3, "text": "third"},
     ]
 
 

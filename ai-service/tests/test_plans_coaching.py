@@ -1,0 +1,250 @@
+from datetime import date
+import logging
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from app import main
+from app.coaching import (
+    CoachModelOutput,
+    CoachRequest,
+    SourcedSuggestion,
+    calculate_metrics,
+)
+from app.planning import (
+    PlanDay,
+    PlanGenerationError,
+    PlanOutput,
+    PlanRequest,
+    Exercise,
+    Meal,
+    MealPlan,
+    WorkoutPlan,
+    generate_plan,
+    plan_violations,
+)
+
+
+client = TestClient(main.app)
+SECRET = "unit-test-only-secret"
+HEADERS = {"X-Service-Secret": SECRET}
+
+
+def profile(**updates):
+    values = {
+        "age": 28,
+        "gender": "female",
+        "height": 165,
+        "weight": 65,
+        "activity": 1.4,
+        "goal": "maintain",
+        "diet": "veg",
+        "injury": "none",
+        "time": "30",
+        "foodRestrictions": "",
+        "calories": 2000,
+    }
+    values.update(updates)
+    return PlanRequest(**values)
+
+
+def plan_output(calories_each=500, meal_names=None, exercises=None, rest_day=True):
+    meal_names = meal_names or ["Vegetable bowl", "Paneer and salad", "Lentil soup", "Yogurt and berries"]
+    meals = [Meal(name=name, calories=calories_each, protein=20) for name in meal_names]
+    days = []
+    for number in range(1, 8):
+        is_rest = rest_day and number == 7
+        day_exercises = [] if is_rest else (exercises or [Exercise(name="Push-up", sets=3, reps=10, rest="60 seconds")])
+        days.append(PlanDay(
+            day=f"Day {number}", focus="Rest" if is_rest else "Strength",
+            warmup="Easy warmup", exercises=day_exercises, cooldown="Easy cooldown",
+        ))
+    return PlanOutput(
+        mealPlan=MealPlan(breakfast=meals[0], lunch=meals[1], dinner=meals[2], snacks=meals[3]),
+        workoutPlan=WorkoutPlan(schedule=days), notes="Sleep and hydrate consistently.",
+    )
+
+
+def auth(monkeypatch):
+    monkeypatch.setattr(main, "AI_SERVICE_SECRET", SECRET)
+
+
+def test_plan_request_rejects_low_calories_and_underage_weight_loss():
+    with pytest.raises(ValidationError):
+        profile(calories=1199)
+    with pytest.raises(ValidationError):
+        profile(age=17, goal="loss")
+
+
+def test_plan_request_rejects_name_and_email_fields():
+    values = profile().model_dump()
+    values["name"] = "not sent"
+    values["email"] = "not-sent@example.test"
+    with pytest.raises(ValidationError):
+        PlanRequest(**values)
+    with pytest.raises(ValidationError):
+        CoachRequest(name="not sent", email="not-sent@example.test")
+
+
+def test_plan_output_requires_seven_days_and_a_rest_day():
+    output = plan_output()
+    assert len(output.workoutPlan.schedule) == 7
+    with pytest.raises(ValidationError):
+        plan_output(rest_day=False)
+
+
+def test_plan_checks_calories_diet_restrictions_and_injury():
+    request = profile(injury="knee", foodRestrictions="peanuts")
+    unsafe = plan_output(
+        calories_each=300,
+        meal_names=["Peanut smoothie", "Chicken salad", "Rice bowl", "Yogurt"],
+        exercises=[Exercise(name="Jump squats", sets=3, reps=10, rest="60 seconds")],
+    )
+    errors = plan_violations(unsafe, request)
+    assert any("calories" in error for error in errors)
+    assert any("vegetarian" in error for error in errors)
+    assert any("food restrictions" in error for error in errors)
+    assert any("declared injury" in error for error in errors)
+
+
+def test_plan_checks_keto_foods():
+    keto_request = profile(diet="keto")
+    output = plan_output(meal_names=["Oatmeal", "Paneer", "Vegetable soup", "Yogurt"])
+    assert any("keto" in error for error in plan_violations(output, keto_request))
+
+
+def test_plan_retries_once_after_rule_failure_then_accepts_valid_output(monkeypatch):
+    request = profile()
+    invalid = plan_output(calories_each=300)
+    valid = plan_output()
+
+    class FakeModel:
+        calls = 0
+        method = None
+
+        def with_structured_output(self, schema, method):
+            assert schema is PlanOutput
+            self.method = method
+            return self
+
+        def invoke(self, _prompt):
+            self.calls += 1
+            return invalid if self.calls == 1 else valid
+
+    fake = FakeModel()
+    monkeypatch.setattr("app.planning.build_model", lambda: fake)
+    result = generate_plan(request, [{"title": "guide.pdf", "page": 1, "text": "Activity guidance"}])
+    assert result == valid
+    assert fake.calls == 2
+    assert fake.method == "json_schema"
+
+
+def test_plan_safe_error_after_two_invalid_outputs(monkeypatch):
+    class FakeModel:
+        calls = 0
+
+        def with_structured_output(self, _schema, method):
+            return self
+
+        def invoke(self, _prompt):
+            self.calls += 1
+            return plan_output(calories_each=300)
+
+    fake = FakeModel()
+    monkeypatch.setattr("app.planning.build_model", lambda: fake)
+    with pytest.raises(PlanGenerationError):
+        generate_plan(profile(), [{"title": "guide.pdf", "page": 1, "text": "Guidance"}])
+    assert fake.calls == 2
+
+
+def test_plan_route_requires_secret_and_returns_same_shape(monkeypatch):
+    auth(monkeypatch)
+    monkeypatch.setattr(main, "WEAK_EVIDENCE_THRESHOLD", 0.55)
+    monkeypatch.setattr(main, "retrieve_chunks", lambda query: [{
+        "text": "Guidelines", "source": "guide.pdf", "page": 1, "score": 0.9,
+    }])
+    expected = plan_output()
+    monkeypatch.setattr(main, "generate_plan", lambda _request, _sources: expected)
+
+    response = client.post("/plan", headers=HEADERS, json=profile().model_dump())
+    assert response.status_code == 200
+    assert set(response.json()) == {"mealPlan", "workoutPlan", "notes"}
+    assert len(response.json()["workoutPlan"]["schedule"]) == 7
+
+
+def test_plan_route_rejects_underage_weight_loss_before_retrieval(monkeypatch):
+    auth(monkeypatch)
+    monkeypatch.setattr(main, "retrieve_chunks", lambda _query: (_ for _ in ()).throw(AssertionError("retrieval must not run")))
+    values = profile(age=17).model_dump()
+    values["goal"] = "loss"
+    response = client.post("/plan", headers=HEADERS, json=values)
+    assert response.status_code == 422
+
+
+def test_plan_route_turns_quota_error_into_429(monkeypatch):
+    auth(monkeypatch)
+    monkeypatch.setattr(main, "retrieve_chunks", lambda _query: [{"text": "Guideline", "source": "guide.pdf", "page": 1, "score": 0.9}])
+    def quota(*_args):
+        raise RuntimeError("RESOURCE_EXHAUSTED quota")
+    monkeypatch.setattr(main, "generate_plan", quota)
+    response = client.post("/plan", headers=HEADERS, json=profile().model_dump())
+    assert response.status_code == 429
+
+
+def test_coach_metrics_are_computed_in_python_and_ignore_rest_days():
+    request = CoachRequest(
+        completion=[
+            {"day": "Day 1", "status": "done"},
+            {"day": "Day 2", "status": "pending"},
+            {"day": "Day 3", "status": "rest"},
+            {"day": "Day 4", "status": "skipped"},
+        ],
+        progress=[
+            {"date": "2026-01-01", "weight": 80, "waist": 90},
+            {"date": "2026-01-08", "weight": 79, "waist": 88},
+        ],
+    )
+    metrics = calculate_metrics(request)
+    assert metrics.completion_rate_percent == 33.3
+    assert metrics.planned_days == 3
+    assert metrics.weight_change_kg == -1
+    assert metrics.waist_change_cm == -2
+
+
+def test_coach_insufficient_data_returns_without_model_call(monkeypatch):
+    auth(monkeypatch)
+    monkeypatch.setattr(main, "retrieve_chunks", lambda _query: (_ for _ in ()).throw(AssertionError("model retrieval must not run")))
+    response = client.post("/coach", headers=HEADERS, json={})
+    assert response.status_code == 200
+    assert response.json()["suggestions"] == []
+    assert "too little progress data" in response.json()["explanation"]
+
+
+def test_coach_suggestions_are_limited_and_sources_follow_source_index(monkeypatch):
+    auth(monkeypatch)
+    monkeypatch.setattr(main, "WEAK_EVIDENCE_THRESHOLD", 0.55)
+    monkeypatch.setattr(main, "retrieve_chunks", lambda _query: [
+        {"text": "Evidence A", "source": "a.pdf", "page": 1, "score": 0.9},
+        {"text": "Evidence B", "source": "b.pdf", "page": 2, "score": 0.9},
+    ])
+    monkeypatch.setattr(main, "generate_coach_output", lambda _metrics, _sources: CoachModelOutput(
+        explanation="Completion was modest; one progress measure is unavailable.",
+        suggestions=[SourcedSuggestion(text="Build a consistent activity routine.", source_index=2)],
+    ))
+    response = client.post("/coach", headers=HEADERS, json={
+        "completion": [{"day": "Day 1", "status": "done"}],
+        "progress": [{"date": "2026-01-01", "weight": 80}, {"date": "2026-01-08", "weight": 79}],
+    })
+    assert response.status_code == 200
+    assert len(response.json()["suggestions"]) <= 3
+    assert response.json()["suggestions"][0]["source"] == {"title": "b.pdf", "page": 2}
+    assert response.json()["sources"] == [{"title": "b.pdf", "page": 2}]
+    assert "Waist trend is too little data" in response.json()["explanation"]
+
+
+def test_both_new_routes_require_service_secret(monkeypatch):
+    auth(monkeypatch)
+    body = profile().model_dump()
+    assert client.post("/plan", json=body).status_code == 401
+    assert client.post("/coach", json={}).status_code == 401

@@ -96,8 +96,8 @@ def generate_grounded_answer(question: str, chunks: list[dict]) -> str:
     if not LLM_MODEL:
         raise RuntimeError("LLM_MODEL is not configured")
     context = "\n\n".join(
-        f"[{index}] {chunk.get('source', 'Unknown PDF')} page {chunk.get('page', '?')}:\n{chunk['text']}"
-        for index, chunk in enumerate(chunks, start=1)
+        f"[{index}] {source['title']} page {source['page']}:\n{source['text']}"
+        for index, source in enumerate(chunks, start=1)
     )
     prompt = (
         "Answer the question using only the source excerpts below. Do not use prior "
@@ -124,7 +124,7 @@ def source_payload(chunks: list[dict]) -> list[dict]:
     sources = []
     seen = set()
     for chunk in chunks:
-        title = str(chunk.get("source", "Unknown PDF"))
+        title = str(chunk.get("title", chunk.get("source", "Unknown PDF")))
         page = int(chunk.get("page", 0))
         key = (title, page)
         if key not in seen:
@@ -133,11 +133,26 @@ def source_payload(chunks: list[dict]) -> list[dict]:
     return sources
 
 
+def group_chunks_by_source(chunks: list[dict]) -> list[dict]:
+    grouped: dict[tuple[str, int], dict] = {}
+    for chunk in chunks:
+        title = str(chunk.get("source", "Unknown PDF"))
+        page = int(chunk.get("page", 0))
+        key = (title, page)
+        if key not in grouped:
+            grouped[key] = {"title": title, "page": page, "text": []}
+        grouped[key]["text"].append(str(chunk.get("text", "")))
+    return [
+        {**source, "text": "\n\n".join(source["text"])}
+        for source in grouped.values()
+    ]
+
+
 def is_model_refusal(answer: str) -> bool:
     return bool(_MODEL_REFUSAL_RE.search(answer.strip()))
 
 
-def cited_chunk_indices(answer: str, chunk_count: int) -> list[int] | None:
+def cited_source_indices(answer: str, source_count: int) -> list[int] | None:
     groups = list(_CITATION_GROUP_RE.finditer(answer))
     numbered_brackets = list(_NUMBERED_BRACKET_RE.finditer(answer))
     if not groups or len(groups) != len(numbered_brackets):
@@ -151,19 +166,19 @@ def cited_chunk_indices(answer: str, chunk_count: int) -> list[int] | None:
                 if not bounds:
                     return None
                 start, end = map(int, bounds.groups())
-                if start > end or end - start > chunk_count:
+                if start > end or end - start > source_count:
                     return None
                 indices.update(range(start, end + 1))
             else:
                 indices.add(int(part))
 
-    if not indices or min(indices) < 1 or max(indices) > chunk_count:
+    if not indices or min(indices) < 1 or max(indices) > source_count:
         return None
     return sorted(indices)
 
 
-def references_are_grounded(answer: str, chunk_count: int) -> bool:
-    indices = cited_chunk_indices(answer, chunk_count)
+def references_are_grounded(answer: str, source_count: int) -> bool:
+    indices = cited_source_indices(answer, source_count)
     if indices is not None:
         return True
     return is_model_refusal(answer) and not _NUMBERED_BRACKET_RE.search(answer)
