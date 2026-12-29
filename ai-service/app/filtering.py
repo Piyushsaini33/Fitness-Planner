@@ -8,6 +8,8 @@ Rules (each returns a reason string for reporting):
                    (author-year citations, "et al.", journal-year patterns)
 - cover:           first 3 pages of a file that are mostly ALL-CAPS title
                    lines and short overall
+- annex:           contributor/expert lists and conflict-of-interest
+                   declarations at the back of a document
 """
 
 import re
@@ -29,6 +31,41 @@ _TOC_LINE_RE = re.compile(
     r"|^\s*[\divxlcdmIVXLCDM]+[\.\)]?\s+\S.*\d{1,4}\s*$"  # "1.2 Title 45"
     r"|^\s*\d{1,4}\s*$"                          # bare page number
 )
+
+
+# Back-matter headings must appear alone on a line, so prose that merely
+# mentions a "Steering Group" or "Annex 1" mid-sentence is kept.
+_ANNEX_HEADING_RE = re.compile(
+    # 'ANNEX' must be ALL-CAPS: prose writes 'Annex 1' in title case
+    r"(?im)^\s*(?:ANNEX\s*\d*\s*:?\s*$"
+    r"|ACKNOWLEDGEMENTS?\s*$"
+    r"|SUMMARY OF DECLARATION OF INTEREST"
+    r"|(?:WHO\s+)?(?:Steering Group|Guideline Development Group"
+    r"|External Review Group|Expert Review Group|WHO Secretariat)"
+    r"\s*(?:\([A-Z ]+\))?\s*:?\s*$)"
+)
+_ANNEX_PHRASE_RE = re.compile(
+    r"(?i)declaration of interest|conflict of interest"
+)
+_NAME_RE = re.compile(r"^(dr|prof|mr|mrs|ms)\.?\s", re.IGNORECASE)
+_AFFIL_RE = re.compile(
+    r"(?i)(department of|school of|university|institute|college|hospital|"
+    r"foundation|association|faculty of|ministry|academy|society|council|"
+    r"office of|regional office|\bwho\b|\bnih\b|\bcdc\b)"
+)
+
+
+def _is_name_list(lines: list[str]) -> bool:
+    if len(lines) < 8:
+        return False
+    hits = sum(
+        1 for l in lines
+        if _NAME_RE.match(l) or _AFFIL_RE.search(l)
+    )
+    if hits / len(lines) >= 0.6:
+        return True
+    # contributor lists often lose the 'Dr' prefix on wrapped lines
+    return sum(1 for l in lines if _NAME_RE.match(l)) >= 5
 
 
 def _lines(text: str) -> list[str]:
@@ -58,6 +95,10 @@ def noise_reason(chunk: dict) -> str | None:
         )
         if caps / len(lines) >= 0.6:
             return "cover"
+
+    if (_ANNEX_HEADING_RE.search(text) or _ANNEX_PHRASE_RE.search(text)
+            or _is_name_list(lines)):
+        return "annex"
 
     return None
 
