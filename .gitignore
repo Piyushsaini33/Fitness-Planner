@@ -6,4 +6,5 @@ dist/
 ai-service/.env
 ai-service/data/
 ai-service/.venv/
+.venv
 **/__pycache__/

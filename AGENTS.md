@@ -12,3 +12,4 @@ Deadline: 10 January 2027.
 - Never read out, print or commit secrets.
 - After each step explain in simple words what you did and why (I am learning).
 - Finish by running the tests or build and showing the real output.
+- No AI tool names or attribution in commits, code, comments or docs. Use my existing Git identity.
