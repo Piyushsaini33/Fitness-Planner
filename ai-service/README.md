@@ -53,16 +53,18 @@ or call an external model.
 
 ## Atlas diagnostics and cleanup preview
 
-Run the read-only inventory from the `ai-service` directory:
+Run the exact comparison and cleanup preview from the `ai-service` directory:
 
 ```powershell
-python scripts/inspect_atlas.py
 python scripts/cleanup_duplicates.py
 ```
 
-The cleanup script defaults to dry-run mode. It prints candidate document IDs
-and the IDs it would keep. It deletes nothing unless `--apply` is supplied.
-Do not use `--apply` until the candidate counts and samples have been reviewed.
+The script runs the local loader, chunker, and filters to build expected IDs,
+then reports expected, present, stale, and missing counts per source. It uses no
+embedding calls. It defaults to dry-run mode and only considers Atlas IDs absent
+from the expected list stale. It aborts if the expected list is empty or if a
+source would be emptied. `--apply` deletes only the exact stale Atlas document
+IDs. Review the report and samples before using `--apply`.
 
 ## Ingestion
 
