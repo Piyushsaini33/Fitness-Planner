@@ -1,5 +1,10 @@
 import React from "react";
 
+function formatReps(value) {
+  const text = String(value ?? "");
+  return /\bseconds?\b/i.test(text) ? text : `${text} reps`;
+}
+
 export default function PlanView({ plan, onDownload, onCompletion }) {
   const data = plan.result;
   const schedule = data?.workoutPlan?.schedule || [];
@@ -55,7 +60,7 @@ export default function PlanView({ plan, onDownload, onCompletion }) {
                   {day.exercises.map((exercise) => (
                     <li key={`${day.day}-${exercise.name}`}>
                       <strong>{exercise.name}</strong>
-                      <span>{exercise.sets} sets x {exercise.reps} reps, rest {exercise.rest}</span>
+                      <span>{exercise.sets} sets x {formatReps(exercise.reps)}, rest {exercise.rest}</span>
                     </li>
                   ))}
                 </ul>

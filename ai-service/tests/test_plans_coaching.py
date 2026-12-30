@@ -118,6 +118,18 @@ def test_plan_checks_keto_foods():
     assert any("keto" in error for error in plan_violations(output, keto_request))
 
 
+def test_knee_injury_rejects_kneeling_exercises():
+    output = plan_output(exercises=[Exercise(name="Kneeling push-up", sets=3, reps=10, rest="60 seconds")])
+    assert any("declared injury" in error for error in plan_violations(output, profile(injury="knee")))
+
+
+def test_timed_holds_require_seconds_instead_of_repetitions():
+    invalid = plan_output(exercises=[Exercise(name="Plank", sets=3, reps=30, rest="60 seconds")])
+    valid = plan_output(exercises=[Exercise(name="Plank", sets=3, reps="30 seconds", rest="60 seconds")])
+    assert any("duration in seconds" in error for error in plan_violations(invalid, profile()))
+    assert not any("duration in seconds" in error for error in plan_violations(valid, profile()))
+
+
 @pytest.mark.parametrize("exercise", ["squats", "lunges", "burpees", "deadlifts", "crunches", "sit-ups", "jumps"])
 def test_injury_filters_cover_plural_and_variant_exercise_names(exercise):
     injury = "back" if exercise in {"deadlifts", "crunches", "sit-ups"} else "knee"

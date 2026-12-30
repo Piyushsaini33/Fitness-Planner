@@ -183,10 +183,15 @@ _RISKY_EXERCISES = {
         re.IGNORECASE,
     ),
     "knee": re.compile(
-        r"\b(?:runs?|running|sprints?|jump(?:s|ing)?|lunges?|squats?|burpees?|plyometrics?|box jumps?)\b",
+        r"\b(?:runs?|running|sprints?|jump(?:s|ing)?|lunges?|squats?|burpees?|plyometrics?|box jumps?|kneel(?:ing)?)\b",
         re.IGNORECASE,
     ),
 }
+_TIMED_HOLD_EXERCISE = re.compile(
+    r"\b(?:planks?|wall sits?|dead hangs?|l[- ]sits?|hollow holds?|bridge holds?|isometric holds?|static holds?)\b",
+    re.IGNORECASE,
+)
+_SECONDS_DURATION = re.compile(r"\b\d+(?:\.\d+)?\s+seconds?\b", re.IGNORECASE)
 _DAIRY_FOODS = re.compile(
     r"\b(?:dairy|lactose|milk|paneer|yogurt|curd|butter|buttermilk|ghee|cheese|cream|whey)\b",
     re.IGNORECASE,
@@ -275,6 +280,12 @@ def plan_violations(plan: PlanOutput, request: PlanRequest) -> list[str]:
         )
         if _RISKY_EXERCISES[request.injury].search(exercise_names):
             violations.append("workout contains an exercise flagged for the declared injury")
+    timed_holds = [
+        exercise.name for day in plan.workoutPlan.schedule for exercise in day.exercises
+        if _TIMED_HOLD_EXERCISE.search(exercise.name) and not _SECONDS_DURATION.search(str(exercise.reps))
+    ]
+    if timed_holds:
+        violations.append("timed hold exercises must specify their duration in seconds, not reps")
     return violations
 
 
@@ -290,7 +301,9 @@ def plan_prompt(request: PlanRequest, sources: list[dict]) -> str:
         "and calories from the profile. Do not request or invent a name or email. Include at least "
         "one complete rest day. Keep total calories across breakfast, lunch, dinner, and snacks "
         "within 10 percent of the calorie target. Respect the selected diet and every food restriction. "
-        "Exclude exercises that could aggravate the declared injury. If evidence is insufficient, "
+        "Exclude exercises that could aggravate the declared injury. "
+        "For timed holds, put the duration in seconds in the reps field (for example, '30 seconds'), not a rep count. "
+        "If evidence is insufficient, "
         "prefer conservative low-risk recommendations. Return exactly the schema fields.\n\n"
         f"PROFILE DATA:\n{profile}\n\nGUIDELINE EXCERPTS:\n{source_context}"
     )
