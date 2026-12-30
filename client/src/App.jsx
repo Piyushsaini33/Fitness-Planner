@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createApiClient } from "./api/client.js";
+import AskView from "./components/AskView.jsx";
+import CoachView from "./components/CoachView.jsx";
 import AuthView from "./components/AuthView.jsx";
 import HistoryPanel from "./components/HistoryPanel.jsx";
 import PlannerForm from "./components/PlannerForm.jsx";
@@ -276,7 +278,7 @@ export default function App() {
       ) : (
         <>
           <nav className="main-tabs" aria-label="Dashboard sections">
-            {["planner", "profile", "progress", "history"].map((tab) => (
+            {["planner", "profile", "progress", "history", "ask", "coach"].map((tab) => (
               <button key={tab} type="button" className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>
                 {tab}
               </button>
@@ -364,6 +366,9 @@ export default function App() {
               </section>
             </main>
           )}
+
+          {activeTab === "ask" && <AskView api={api} />}
+          {activeTab === "coach" && <CoachView api={api} />}
         </>
       )}
     </div>

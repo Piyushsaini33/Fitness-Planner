@@ -18,10 +18,40 @@ vector index name is `vector_index`; override it with `VECTOR_INDEX` only if
 your Atlas index uses a different name. The weak-evidence cutoff defaults to
 `0.84` and can be overridden with `WEAK_EVIDENCE_THRESHOLD`.
 
+For the Express app to call this service, set `AI_SERVICE_URL=http://127.0.0.1:8000`
+and `AI_SERVICE_SECRET` in `server\.env`. Set the same secret in `ai-service\.env`.
+The browser calls Express; only Express sends the service secret to this API.
+
 Start the service:
 
 ```powershell
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+## Run the full app
+
+Start each command in its own PowerShell window from the repository root. Set up
+the local `.env` files first; do not put real credentials into these commands.
+
+```powershell
+# Window 1: Python API
+Set-Location .\ai-service
+.\.venv\Scripts\Activate.ps1
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+```powershell
+# Window 2: Express API
+Set-Location .\server
+npm install
+npm run dev
+```
+
+```powershell
+# Window 3: React client
+Set-Location .\client
+npm install
+npm run dev
 ```
 
 The endpoint is `POST http://127.0.0.1:8000/ask`. Send JSON with a `question`
