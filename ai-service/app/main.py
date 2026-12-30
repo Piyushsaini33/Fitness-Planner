@@ -97,6 +97,8 @@ def plan(payload: PlanRequest, _authorized: bool = Depends(require_service_secre
     )
     try:
         chunks = retrieve_chunks(query)
+        top_score = max((float(chunk.get("score", 0)) for chunk in chunks), default=0.0)
+        logger.info("plan retrieval top_score=%.4f threshold=%.2f", top_score, WEAK_EVIDENCE_THRESHOLD)
         if is_weak_evidence(chunks, WEAK_EVIDENCE_THRESHOLD):
             raise HTTPException(status_code=503, detail="There is not enough guideline evidence to generate a safe plan.")
         sources = group_chunks_by_source(chunks)
@@ -122,6 +124,8 @@ def coach(payload: CoachRequest, _authorized: bool = Depends(require_service_sec
     query = "Fitness guideline suggestions for interpreting workout completion, weight progress, waist measurements, and consistent activity habits."
     try:
         chunks = retrieve_chunks(query)
+        top_score = max((float(chunk.get("score", 0)) for chunk in chunks), default=0.0)
+        logger.info("coach retrieval top_score=%.4f threshold=%.2f", top_score, WEAK_EVIDENCE_THRESHOLD)
         if is_weak_evidence(chunks, WEAK_EVIDENCE_THRESHOLD):
             logger.info("coach refusal path=low_score")
             return {

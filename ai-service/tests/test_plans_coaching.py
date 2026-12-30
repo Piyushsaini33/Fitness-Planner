@@ -23,6 +23,8 @@ from app.planning import (
     WorkoutPlan,
     generate_plan,
     plan_violations,
+    restriction_terms,
+    violates_food_restriction,
 )
 
 
@@ -114,6 +116,42 @@ def test_plan_checks_keto_foods():
     assert any("keto" in error for error in plan_violations(output, keto_request))
 
 
+@pytest.mark.parametrize("exercise", ["squats", "lunges", "burpees", "deadlifts", "crunches", "sit-ups", "jumps"])
+def test_injury_filters_cover_plural_and_variant_exercise_names(exercise):
+    injury = "back" if exercise in {"deadlifts", "crunches", "sit-ups"} else "knee"
+    output = plan_output(exercises=[Exercise(name=exercise, sets=3, reps=10, rest="60 seconds")])
+    assert any("declared injury" in error for error in plan_violations(output, profile(injury=injury)))
+
+
+@pytest.mark.parametrize("food", ["almond", "cashew", "walnut", "pistachio", "peanut", "groundnut"])
+def test_nut_allergy_covers_requested_foods(food):
+    assert violates_food_restriction(f"{food} snack", "nut")
+
+
+@pytest.mark.parametrize("food", ["almond milk", "oat milk", "soy milk", "peanut butter"])
+def test_lactose_restriction_allows_plant_milk_and_peanut_butter(food):
+    assert not violates_food_restriction(food, "lactose")
+
+
+def test_lactose_means_dairy_and_detects_yogurt():
+    assert "lactose" in restriction_terms("lactose intolerance")
+    assert violates_food_restriction("plain yogurt", "lactose")
+
+
+@pytest.mark.parametrize("food", ["salmon", "tuna", "cod", "sardine", "anchovy", "mackerel", "trout", "tilapia", "omelette"])
+def test_vegetarian_filter_catches_common_fish_and_omelette(food):
+    output = plan_output(meal_names=[food, "Lentil bowl", "Vegetable soup", "Fruit"])
+    assert any("vegetarian" in error for error in plan_violations(output, profile(diet="veg")))
+
+
+@pytest.mark.parametrize("food", ["Egg-free pancakes", "Cauliflower rice bowl"])
+def test_allowed_food_phrases_do_not_trigger_vegetarian_or_keto_checks(food):
+    diet = "keto" if "cauliflower" in food.casefold() else "veg"
+    side_meals = ["Vegetable bowl", "Lentil soup", "Yogurt and berries"] if diet == "veg" else ["Avocado salad", "Paneer", "Berry bowl"]
+    output = plan_output(meal_names=[food, *side_meals])
+    assert not any(("keto" if diet == "keto" else "vegetarian") in error for error in plan_violations(output, profile(diet=diet)))
+
+
 def test_plan_retries_once_after_rule_failure_then_accepts_valid_output(monkeypatch):
     request = profile()
     invalid = plan_output(calories_each=300)
@@ -128,7 +166,10 @@ def test_plan_retries_once_after_rule_failure_then_accepts_valid_output(monkeypa
             self.method = method
             return self
 
-        def invoke(self, _prompt):
+        prompts = []
+
+        def invoke(self, prompt):
+            self.prompts.append(prompt)
             self.calls += 1
             return invalid if self.calls == 1 else valid
 
@@ -138,6 +179,7 @@ def test_plan_retries_once_after_rule_failure_then_accepts_valid_output(monkeypa
     assert result == valid
     assert fake.calls == 2
     assert fake.method == "json_schema"
+    assert "meal calories are outside 10 percent of target" in fake.prompts[1]
 
 
 def test_plan_safe_error_after_two_invalid_outputs(monkeypatch):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import logging
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -11,6 +12,8 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 
 from .config import GEMINI_API_KEY, LLM_MODEL
 from .rag import is_quota_error
+
+logger = logging.getLogger("ai-service.plan")
 
 
 class StrictModel(BaseModel):
@@ -127,7 +130,9 @@ class PlanGenerationError(Exception):
 
 
 _ANIMAL_FOODS = re.compile(
-    r"\b(?:chicken|turkey|beef|pork|mutton|lamb|meat|fish|seafood|prawn|shrimp|egg|eggs|bacon|ham|gelatin)\b",
+    r"\b(?:chicken|turkey|beef|pork|mutton|lamb|meat|fish|seafood|prawn|shrimp|"
+    r"salmon|tuna|cod|sardine|anchovy|mackerel|trout|tilapia|haddock|halibut|basa|catfish|eel|"
+    r"egg|eggs|omelet(?:te)?s?|bacon|ham|gelatin)\b",
     re.IGNORECASE,
 )
 _KETO_HIGH_CARB = re.compile(
@@ -136,14 +141,30 @@ _KETO_HIGH_CARB = re.compile(
 )
 _RISKY_EXERCISES = {
     "back": re.compile(
-        r"\b(?:deadlift|good morning|bent.over row|barbell row|sit.up|crunch|back extension|hyperextension)\b",
+        r"\b(?:deadlifts?|good mornings?|bent[- ]over rows?|barbell rows?|sit[- ]?ups?|crunch(?:es)?|back extensions?|hyperextensions?)\b",
         re.IGNORECASE,
     ),
     "knee": re.compile(
-        r"\b(?:run(?:ning)?|sprint|jump(?:ing)?|lunge|squat|burpee|plyometric|box jump)\b",
+        r"\b(?:runs?|running|sprints?|jump(?:s|ing)?|lunges?|squats?|burpees?|plyometrics?|box jumps?)\b",
         re.IGNORECASE,
     ),
 }
+_DAIRY_FOODS = re.compile(
+    r"\b(?:dairy|lactose|milk|paneer|yogurt|curd|butter|buttermilk|ghee|cheese|cream|whey)\b",
+    re.IGNORECASE,
+)
+_PLANT_MILKS = re.compile(
+    r"\b(?:plant(?:[- ]based)?|almond|cashew|soy|soya|oat|coconut|rice|hemp|pea)\s+(?:based\s+)?milk\b",
+    re.IGNORECASE,
+)
+_PLANT_BUTTERS = re.compile(
+    r"\b(?:peanut|almond|cashew|walnut|pistachio|sunflower|seed)\s+butter\b",
+    re.IGNORECASE,
+)
+_NUT_FOODS = re.compile(
+    r"\b(?:almonds?|cashews?|walnuts?|pistachios?|peanuts?|groundnuts?)\b",
+    re.IGNORECASE,
+)
 _RESTRICTION_PREFIX = re.compile(
     r"^(?:no|avoid|without|allergic to|allergy to|intolerant to|intolerance to|"
     r"cannot eat|can't eat|do not eat|don't eat)\s+",
@@ -155,6 +176,7 @@ _RESTRICTION_ALIASES = {
     "peanut": ("peanut", "peanuts", "groundnut", "groundnuts"),
     "soy": ("soy", "soya", "tofu"),
     "shellfish": ("shellfish", "prawn", "shrimp", "crab", "mussel", "clam", "lobster"),
+    "nut": ("almond", "almonds", "cashew", "cashews", "walnut", "walnuts", "pistachio", "pistachios", "peanut", "peanuts", "groundnut", "groundnuts"),
 }
 
 
@@ -167,6 +189,17 @@ def restriction_terms(restrictions: str) -> list[str]:
         if len(term) >= 3 and term not in {"none", "nothing", "no restrictions"}:
             terms.append(term)
     return terms
+
+
+def violates_food_restriction(foods: str, term: str) -> bool:
+    if term in {"lactose", "dairy"}:
+        without_plant_products = _PLANT_MILKS.sub(" ", foods)
+        without_plant_products = _PLANT_BUTTERS.sub(" ", without_plant_products)
+        return bool(_DAIRY_FOODS.search(without_plant_products))
+    if term in {"nut", "nuts", "peanut", "groundnut", "peanuts", "groundnuts"}:
+        return bool(_NUT_FOODS.search(foods))
+    aliases = _RESTRICTION_ALIASES.get(term, (term, term + "s"))
+    return any(re.search(rf"\b{re.escape(alias)}\b", foods) for alias in aliases)
 
 
 def meal_text(plan: PlanOutput) -> str:
@@ -183,15 +216,18 @@ def plan_violations(plan: PlanOutput, request: PlanRequest) -> list[str]:
         violations.append("meal calories are outside 10 percent of target")
 
     foods = meal_text(plan)
-    if request.diet == "veg" and _ANIMAL_FOODS.search(foods):
-        violations.append("meal plan conflicts with vegetarian diet")
-    if request.diet == "keto" and _KETO_HIGH_CARB.search(foods):
-        violations.append("meal plan conflicts with keto diet")
+    if request.diet == "veg":
+        without_egg_free = re.sub(r"\b(?:egg[- ]free|without eggs?)\b", " ", foods)
+        if _ANIMAL_FOODS.search(without_egg_free):
+            violations.append("meal plan conflicts with vegetarian diet")
+    if request.diet == "keto":
+        keto_foods = re.sub(r"\b(?:cauliflower|broccoli) rice\b", " ", foods)
+        if _KETO_HIGH_CARB.search(keto_foods):
+            violations.append("meal plan conflicts with keto diet")
 
-    for term in restriction_terms(request.foodRestrictions):
-        singular = term[:-1] if term.endswith("s") and len(term) > 3 else term
-        aliases = _RESTRICTION_ALIASES.get(singular, (singular, singular + "s"))
-        if any(re.search(rf"\b{re.escape(alias)}\b", foods) for alias in aliases):
+    for raw_term in restriction_terms(request.foodRestrictions):
+        term = raw_term[:-1] if raw_term.endswith("s") and len(raw_term) > 3 else raw_term
+        if violates_food_restriction(foods, term):
             violations.append("meal plan conflicts with food restrictions")
             break
 
@@ -230,20 +266,32 @@ def build_model():
 
 def generate_plan(request: PlanRequest, sources: list[dict]) -> PlanOutput:
     model = build_model()
-    prompt = plan_prompt(request, sources)
+    base_prompt = plan_prompt(request, sources)
     last_error: Exception | None = None
+    retry_violations: list[str] = []
     for _attempt in range(2):
         try:
+            prompt = base_prompt
+            if retry_violations:
+                prompt += (
+                    "\n\nRETRY REQUIREMENTS: The previous output failed these specific checks. "
+                    "Correct every item before returning the structured plan:\n- "
+                    + "\n- ".join(retry_violations)
+                )
             structured = model.with_structured_output(PlanOutput, method="json_schema")
             output = structured.invoke(prompt)
             if not isinstance(output, PlanOutput):
                 output = PlanOutput.model_validate(output)
             violations = plan_violations(output, request)
             if violations:
-                raise ValueError("plan failed safety and profile checks")
+                logger.info("plan validation violations=%s", "; ".join(violations))
+                retry_violations = violations
+                raise ValueError("plan failed deterministic checks")
             return output
         except Exception as error:
             if is_quota_error(error):
                 raise
             last_error = error
+            if not retry_violations:
+                retry_violations = ["The previous output did not match the required structured schema."]
     raise PlanGenerationError("plan did not pass validation after one retry") from last_error
