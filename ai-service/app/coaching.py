@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import date
+import re
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -27,6 +29,8 @@ class ProgressEntry(StrictModel):
 
 
 class CoachRequest(StrictModel):
+    age: int = Field(ge=13, le=100)
+    goal: Literal["maintain", "loss", "gain"]
     completion: list[CompletionEntry] = Field(default_factory=list, max_length=1000)
     progress: list[ProgressEntry] = Field(default_factory=list, max_length=500)
 
@@ -86,7 +90,19 @@ def calculate_metrics(request: CoachRequest) -> CoachMetrics:
     )
 
 
-def coach_prompt(metrics: CoachMetrics, sources: list[dict]) -> str:
+_CALORIE_RESTRICTION_RE = re.compile(
+    r"\b(?:calorie deficit|calorie restriction|restrict(?:ing)? calories|"
+    r"cut(?:ting)? calories|reduce(?:ing)? calories|lower(?:ing)? calorie intake|"
+    r"eat(?:ing)? fewer calories|skip(?:ping)? meals)\b",
+    re.IGNORECASE,
+)
+_INTERNAL_TERM_RE = re.compile(
+    r"\b(?:data[_ ]notes?|completion_rate_percent|weight_change_kg|waist_change_cm|source_index)\b",
+    re.IGNORECASE,
+)
+
+
+def coach_prompt(request: CoachRequest, metrics: CoachMetrics, sources: list[dict]) -> str:
     excerpts = "\n\n".join(
         f"[{index}] {source['title']} page {source['page']}:\n{source['text']}"
         for index, source in enumerate(sources, start=1)
@@ -94,10 +110,19 @@ def coach_prompt(metrics: CoachMetrics, sources: list[dict]) -> str:
     return (
         "Explain the already-calculated progress metrics below. Do not recalculate them, "
         "infer medical causes, or add personal details. State clearly wherever the "
-        "data_notes say there is too little or limited data. Give at most 3 practical "
+        "data sufficiency statements say there is too little or limited information. "
+        "Do not mention internal field names, processing notes, or implementation terms. "
+        "Give at most 3 practical "
         "suggestions, each grounded in the supplied excerpts and with its source_index. "
-        "If no excerpt supports a suggestion, return no suggestions. Do not include names or emails.\n\n"
-        f"CALCULATED METRICS:\n{metrics.model_dump()}\n\nGUIDELINE EXCERPTS:\n{excerpts}"
+        "If no excerpt supports a suggestion, return no suggestions. Do not include names or emails. "
+        "Never suggest calorie restriction unless the goal is loss and the person is at least 18.\n\n"
+        f"AGE AND GOAL: age={request.age}, goal={request.goal}\n"
+        f"CALCULATED METRICS: completion rate={metrics.completion_rate_percent}, "
+        f"completed days={metrics.completed_days}, planned days={metrics.planned_days}, "
+        f"weight change kg={metrics.weight_change_kg}, weight measurements={metrics.weight_measurements}, "
+        f"waist change cm={metrics.waist_change_cm}, waist measurements={metrics.waist_measurements}\n"
+        f"DATA SUFFICIENCY: {' '.join(metrics.data_notes) or 'Enough supplied measurements for the shown trends.'}\n\n"
+        f"GUIDELINE EXCERPTS:\n{excerpts}"
     )
 
 
@@ -107,12 +132,17 @@ def build_coach_model():
     return ChatGoogleGenerativeAI(model=LLM_MODEL, api_key=GEMINI_API_KEY, temperature=0)
 
 
-def generate_coach_output(metrics: CoachMetrics, sources: list[dict]) -> CoachModelOutput:
+def generate_coach_output(request: CoachRequest, metrics: CoachMetrics, sources: list[dict]) -> CoachModelOutput:
     model = build_coach_model()
     structured = model.with_structured_output(CoachModelOutput, method="json_schema")
-    output = structured.invoke(coach_prompt(metrics, sources))
+    output = structured.invoke(coach_prompt(request, metrics, sources))
     if not isinstance(output, CoachModelOutput):
         output = CoachModelOutput.model_validate(output)
     if any(suggestion.source_index > len(sources) for suggestion in output.suggestions):
         raise ValueError("coach output referenced a source that was not retrieved")
+    visible_text = " ".join([output.explanation, *(item.text for item in output.suggestions)])
+    if _INTERNAL_TERM_RE.search(visible_text):
+        raise ValueError("coach output contained internal terminology")
+    if (request.goal != "loss" or request.age < 18) and _CALORIE_RESTRICTION_RE.search(visible_text):
+        raise ValueError("coach output included disallowed calorie restriction")
     return output

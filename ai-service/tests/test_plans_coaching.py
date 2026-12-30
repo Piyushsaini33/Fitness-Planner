@@ -11,6 +11,7 @@ from app.coaching import (
     CoachRequest,
     SourcedSuggestion,
     calculate_metrics,
+    generate_coach_output,
 )
 from app.planning import (
     PlanDay,
@@ -269,6 +270,8 @@ def test_plan_route_turns_quota_error_into_429(monkeypatch):
 
 def test_coach_metrics_are_computed_in_python_and_ignore_rest_days():
     request = CoachRequest(
+        age=34,
+        goal="maintain",
         completion=[
             {"day": "Day 1", "status": "done"},
             {"day": "Day 2", "status": "pending"},
@@ -290,10 +293,12 @@ def test_coach_metrics_are_computed_in_python_and_ignore_rest_days():
 def test_coach_insufficient_data_returns_without_model_call(monkeypatch):
     auth(monkeypatch)
     monkeypatch.setattr(main, "retrieve_chunks", lambda _query: (_ for _ in ()).throw(AssertionError("model retrieval must not run")))
-    response = client.post("/coach", headers=HEADERS, json={})
+    response = client.post("/coach", headers=HEADERS, json={"age": 30, "goal": "maintain"})
     assert response.status_code == 200
     assert response.json()["suggestions"] == []
     assert "too little progress data" in response.json()["explanation"]
+    assert "data_notes" not in response.json()
+    assert "data notes" not in response.json()["explanation"].casefold()
 
 
 def test_coach_logs_exception_type_and_message_without_profile_or_secret(monkeypatch, caplog):
@@ -304,6 +309,8 @@ def test_coach_logs_exception_type_and_message_without_profile_or_secret(monkeyp
 
     monkeypatch.setattr(main, "retrieve_chunks", fail_retrieval)
     body = {
+        "age": 30,
+        "goal": "maintain",
         "completion": [{"day": "Day 1", "status": "done"}],
         "progress": [{"date": "2026-05-01", "weight": 80}],
     }
@@ -325,11 +332,13 @@ def test_coach_suggestions_are_limited_and_sources_follow_source_index(monkeypat
         {"text": "Evidence A", "source": "a.pdf", "page": 1, "score": 0.9},
         {"text": "Evidence B", "source": "b.pdf", "page": 2, "score": 0.9},
     ])
-    monkeypatch.setattr(main, "generate_coach_output", lambda _metrics, _sources: CoachModelOutput(
+    monkeypatch.setattr(main, "generate_coach_output", lambda _request, _metrics, _sources: CoachModelOutput(
         explanation="Completion was modest; one progress measure is unavailable.",
         suggestions=[SourcedSuggestion(text="Build a consistent activity routine.", source_index=2)],
     ))
     response = client.post("/coach", headers=HEADERS, json={
+        "age": 30,
+        "goal": "maintain",
         "completion": [{"day": "Day 1", "status": "done"}],
         "progress": [{"date": "2026-01-01", "weight": 80}, {"date": "2026-01-08", "weight": 79}],
     })
@@ -337,11 +346,60 @@ def test_coach_suggestions_are_limited_and_sources_follow_source_index(monkeypat
     assert len(response.json()["suggestions"]) <= 3
     assert response.json()["suggestions"][0]["source"] == {"title": "b.pdf", "page": 2}
     assert response.json()["sources"] == [{"title": "b.pdf", "page": 2}]
-    assert "Waist trend is too little data" in response.json()["explanation"]
+    assert "too little waist history" in response.json()["explanation"]
+    assert "data_notes" not in response.json()["metrics"]
+
+
+@pytest.mark.parametrize("age,goal", [(17, "loss"), (30, "maintain"), (30, "gain")])
+def test_coach_rejects_calorie_restriction_unless_adult_weight_loss(monkeypatch, age, goal):
+    class FakeModel:
+        def with_structured_output(self, _schema, method):
+            assert method == "json_schema"
+            return self
+
+        def invoke(self, _prompt):
+            return CoachModelOutput(
+                explanation="Try a calorie deficit for progress.", suggestions=[]
+            )
+
+    monkeypatch.setattr("app.coaching.build_coach_model", FakeModel)
+    request = CoachRequest(age=age, goal=goal)
+    with pytest.raises(ValueError, match="disallowed calorie restriction"):
+        generate_coach_output(request, calculate_metrics(request), [{"title": "guide.pdf", "page": 1, "text": "Guide"}])
+
+
+def test_adult_weight_loss_can_receive_grounded_calorie_restriction(monkeypatch):
+    class FakeModel:
+        def with_structured_output(self, _schema, method):
+            return self
+
+        def invoke(self, _prompt):
+            return CoachModelOutput(explanation="A modest calorie deficit may support your stated goal.", suggestions=[])
+
+    monkeypatch.setattr("app.coaching.build_coach_model", FakeModel)
+    request = CoachRequest(age=30, goal="loss")
+    output = generate_coach_output(request, calculate_metrics(request), [{"title": "guide.pdf", "page": 1, "text": "Guide"}])
+    assert "calorie deficit" in output.explanation
+
+
+def test_coach_prompt_and_output_exclude_internal_terminology(monkeypatch):
+    class FakeModel:
+        def with_structured_output(self, _schema, method):
+            return self
+
+        def invoke(self, prompt):
+            assert "age=16, goal=maintain" in prompt
+            assert "data_notes" not in prompt
+            return CoachModelOutput(explanation="The data_notes show limited results.", suggestions=[])
+
+    monkeypatch.setattr("app.coaching.build_coach_model", FakeModel)
+    request = CoachRequest(age=16, goal="maintain")
+    with pytest.raises(ValueError, match="internal terminology"):
+        generate_coach_output(request, calculate_metrics(request), [{"title": "guide.pdf", "page": 1, "text": "Guide"}])
 
 
 def test_both_new_routes_require_service_secret(monkeypatch):
     auth(monkeypatch)
     body = profile().model_dump()
     assert client.post("/plan", json=body).status_code == 401
-    assert client.post("/coach", json={}).status_code == 401
+    assert client.post("/coach", json={"age": 30, "goal": "maintain"}).status_code == 401

@@ -7,6 +7,8 @@ const pinoHttp = require("pino-http");
 const authRoutes = require("./routes/authRoutes");
 const planRoutes = require("./routes/planRoutes");
 const progressRoutes = require("./routes/progressRoutes");
+const assistantRoutes = require("./routes/assistantRoutes");
+const coachRoutes = require("./routes/coachRoutes");
 const { apiLimiter } = require("./middleware/rateLimiters");
 const AppError = require("./utils/AppError");
 const logger = require("./utils/logger");
@@ -58,6 +60,8 @@ function createApp() {
   app.use("/api/auth", authRoutes);
   app.use("/api/plans", planRoutes);
   app.use("/api/progress", progressRoutes);
+  app.use("/api/assistant", assistantRoutes);
+  app.use("/api/coach", coachRoutes);
 
   app.use((err, req, res, _next) => {
     const status = err.status || err.statusCode || 500;

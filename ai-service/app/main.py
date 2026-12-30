@@ -25,6 +25,31 @@ logger = logging.getLogger("ai-service.ask")
 COACH_REFUSAL = "There is too little progress data to explain yet. Add planned workout days and at least two dated measurements for a trend."
 
 
+def public_coach_metrics(metrics):
+    return {
+        "completionRatePercent": metrics.completion_rate_percent,
+        "completedDays": metrics.completed_days,
+        "plannedDays": metrics.planned_days,
+        "weightChangeKg": metrics.weight_change_kg,
+        "weightMeasurements": metrics.weight_measurements,
+        "waistChangeCm": metrics.waist_change_cm,
+        "waistMeasurements": metrics.waist_measurements
+    }
+
+
+def coach_data_limit_text(metrics):
+    messages = []
+    if metrics.completion_rate_percent is None:
+        messages.append("There is too little workout history to estimate a completion rate.")
+    elif metrics.planned_days < 3:
+        messages.append("Workout completion history is limited to fewer than three planned days.")
+    if metrics.weight_measurements < 2:
+        messages.append("There is too little weight history to show a trend.")
+    if metrics.waist_measurements < 2:
+        messages.append("There is too little waist history to show a trend.")
+    return " ".join(messages)
+
+
 def _safe_error_text(error: Exception, payload) -> str:
     message = str(error)
     protected = [AI_SERVICE_SECRET, GEMINI_API_KEY]
@@ -146,7 +171,7 @@ def plan(payload: PlanRequest, _authorized: bool = Depends(require_service_secre
 def coach(payload: CoachRequest, _authorized: bool = Depends(require_service_secret)):
     metrics = calculate_metrics(payload)
     if metrics.completion_rate_percent is None and metrics.weight_change_kg is None and metrics.waist_change_cm is None:
-        return {"metrics": metrics.model_dump(), "explanation": COACH_REFUSAL, "suggestions": [], "sources": []}
+        return {"metrics": public_coach_metrics(metrics), "explanation": COACH_REFUSAL, "suggestions": [], "sources": []}
 
     query = "Fitness guideline suggestions for interpreting workout completion, weight progress, waist measurements, and consistent activity habits."
     try:
@@ -156,16 +181,15 @@ def coach(payload: CoachRequest, _authorized: bool = Depends(require_service_sec
         if is_weak_evidence(chunks, WEAK_EVIDENCE_THRESHOLD):
             logger.info("coach refusal path=low_score")
             return {
-                "metrics": metrics.model_dump(),
+                "metrics": public_coach_metrics(metrics),
                 "explanation": "The metrics were calculated, but retrieved guidelines were too weak to support suggestions.",
                 "suggestions": [],
                 "sources": [],
             }
         sources = group_chunks_by_source(chunks)
-        output = generate_coach_output(metrics, sources)
-        explanation = output.explanation
-        if metrics.data_notes:
-            explanation = "Data limits: " + " ".join(metrics.data_notes) + " " + explanation
+        output = generate_coach_output(payload, metrics, sources)
+        data_limit_text = coach_data_limit_text(metrics)
+        explanation = f"{data_limit_text} {output.explanation}".strip()
         cited_indices = sorted({suggestion.source_index for suggestion in output.suggestions})
         cited_sources = [sources[index - 1] for index in cited_indices]
         source_by_index = {index: sources[index - 1] for index in cited_indices}
@@ -174,7 +198,7 @@ def coach(payload: CoachRequest, _authorized: bool = Depends(require_service_sec
             for suggestion in output.suggestions
         ]
         return {
-            "metrics": metrics.model_dump(),
+            "metrics": public_coach_metrics(metrics),
             "explanation": explanation,
             "suggestions": suggestions,
             "sources": source_payload(cited_sources),
