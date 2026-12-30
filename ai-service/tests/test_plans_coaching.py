@@ -21,6 +21,7 @@ from app.planning import (
     Meal,
     MealPlan,
     WorkoutPlan,
+    ModelPlanOutput,
     generate_plan,
     plan_violations,
     restriction_terms,
@@ -162,7 +163,7 @@ def test_plan_retries_once_after_rule_failure_then_accepts_valid_output(monkeypa
         method = None
 
         def with_structured_output(self, schema, method):
-            assert schema is PlanOutput
+            assert schema is ModelPlanOutput
             self.method = method
             return self
 
@@ -180,6 +181,38 @@ def test_plan_retries_once_after_rule_failure_then_accepts_valid_output(monkeypa
     assert fake.calls == 2
     assert fake.method == "json_schema"
     assert "meal calories are outside 10 percent of target" in fake.prompts[1]
+
+
+def test_plan_uses_unconstrained_model_schema_then_strictly_validates_retry(monkeypatch):
+    class FakeModel:
+        calls = 0
+        prompts = []
+
+        def with_structured_output(self, schema, method):
+            assert schema is ModelPlanOutput
+            schema_json = schema.model_json_schema()
+            assert "minLength" not in str(schema_json)
+            assert "maxLength" not in str(schema_json)
+            assert "minItems" not in str(schema_json)
+            assert "maxItems" not in str(schema_json)
+            assert "minimum" not in str(schema_json)
+            assert "maximum" not in str(schema_json)
+            return self
+
+        def invoke(self, prompt):
+            self.prompts.append(prompt)
+            self.calls += 1
+            value = plan_output().model_dump()
+            if self.calls == 1:
+                value["workoutPlan"]["schedule"] = value["workoutPlan"]["schedule"][:6]
+            return value
+
+    fake = FakeModel()
+    monkeypatch.setattr("app.planning.build_model", lambda: fake)
+    output = generate_plan(profile(), [{"title": "guide.pdf", "page": 1, "text": "Guide"}])
+    assert isinstance(output, PlanOutput)
+    assert fake.calls == 2
+    assert "schema error at workoutPlan.schedule" in fake.prompts[1]
 
 
 def test_plan_safe_error_after_two_invalid_outputs(monkeypatch):
@@ -261,6 +294,28 @@ def test_coach_insufficient_data_returns_without_model_call(monkeypatch):
     assert response.status_code == 200
     assert response.json()["suggestions"] == []
     assert "too little progress data" in response.json()["explanation"]
+
+
+def test_coach_logs_exception_type_and_message_without_profile_or_secret(monkeypatch, caplog):
+    auth(monkeypatch)
+
+    def fail_retrieval(_query):
+        raise RuntimeError(f"network failed for weight 80 and date 2026-05-01; credential {SECRET}")
+
+    monkeypatch.setattr(main, "retrieve_chunks", fail_retrieval)
+    body = {
+        "completion": [{"day": "Day 1", "status": "done"}],
+        "progress": [{"date": "2026-05-01", "weight": 80}],
+    }
+    with caplog.at_level(logging.ERROR, logger="ai-service.ask"):
+        response = client.post("/coach", headers=HEADERS, json=body)
+
+    assert response.status_code == 502
+    assert "type=RuntimeError" in caplog.text
+    assert "network failed" in caplog.text
+    assert "80" not in caplog.text
+    assert "2026-05-01" not in caplog.text
+    assert SECRET not in caplog.text
 
 
 def test_coach_suggestions_are_limited_and_sources_follow_source_index(monkeypatch):

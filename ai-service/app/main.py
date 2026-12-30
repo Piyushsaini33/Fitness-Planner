@@ -1,10 +1,11 @@
 import logging
 import hmac
+import re
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from .config import AI_SERVICE_SECRET, WEAK_EVIDENCE_THRESHOLD
+from .config import AI_SERVICE_SECRET, GEMINI_API_KEY, WEAK_EVIDENCE_THRESHOLD
 from .coaching import CoachRequest, calculate_metrics, generate_coach_output
 from .planning import PlanGenerationError, PlanRequest, generate_plan
 from .rag import (
@@ -22,6 +23,30 @@ from .safety import is_sensitive_question
 app = FastAPI(title="FitMind AI Service")
 logger = logging.getLogger("ai-service.ask")
 COACH_REFUSAL = "There is too little progress data to explain yet. Add planned workout days and at least two dated measurements for a trend."
+
+
+def _safe_error_text(error: Exception, payload) -> str:
+    message = str(error)
+    protected = [AI_SERVICE_SECRET, GEMINI_API_KEY]
+
+    def collect(value):
+        if isinstance(value, dict):
+            for nested in value.values():
+                collect(nested)
+        elif isinstance(value, (list, tuple)):
+            for nested in value:
+                collect(nested)
+        elif value is not None:
+            protected.append(str(value))
+            if isinstance(value, float) and value.is_integer():
+                protected.append(str(int(value)))
+
+    collect(payload.model_dump(mode="json"))
+    for value in sorted((item for item in protected if item), key=len, reverse=True):
+        message = message.replace(value, "[redacted]")
+    message = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "[redacted]", message)
+    message = re.sub(r"(?i)(bearer\s+)[^\s,;]+", r"\1[redacted]", message)
+    return message[:1000]
 
 
 class AskRequest(BaseModel):
@@ -110,8 +135,10 @@ def plan(payload: PlanRequest, _authorized: bool = Depends(require_service_secre
         if is_quota_error(error):
             raise HTTPException(status_code=429, detail="The AI service quota is temporarily exhausted. Please try again later.") from error
         if isinstance(error, PlanGenerationError):
+            cause = error.__cause__ or error
+            logger.error("plan generation failed type=%s message=%s", type(cause).__name__, _safe_error_text(cause, payload))
             raise HTTPException(status_code=502, detail="Unable to generate a safe plan after one retry.") from error
-        logger.error("plan generation failed validation or provider checks")
+        logger.error("plan generation failed type=%s message=%s", type(error).__name__, _safe_error_text(error, payload))
         raise HTTPException(status_code=502, detail="Unable to generate a safe plan.") from error
 
 
@@ -155,5 +182,5 @@ def coach(payload: CoachRequest, _authorized: bool = Depends(require_service_sec
     except Exception as error:
         if is_quota_error(error):
             raise HTTPException(status_code=429, detail="The AI service quota is temporarily exhausted. Please try again later.") from error
-        logger.error("coach explanation failed validation or provider checks")
+        logger.error("coach explanation failed type=%s message=%s", type(error).__name__, _safe_error_text(error, payload))
         raise HTTPException(status_code=502, detail="Unable to generate a safe coaching explanation.") from error

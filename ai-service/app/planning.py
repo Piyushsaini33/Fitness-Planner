@@ -125,6 +125,44 @@ class PlanOutput(StrictModel):
         return str(value).strip()
 
 
+class ModelMeal(BaseModel):
+    name: str
+    calories: float
+    protein: float
+
+
+class ModelExercise(BaseModel):
+    name: str
+    sets: int | str
+    reps: int | str
+    rest: str
+
+
+class ModelPlanDay(BaseModel):
+    day: str
+    focus: str
+    warmup: str
+    exercises: list[ModelExercise]
+    cooldown: str
+
+
+class ModelMealPlan(BaseModel):
+    breakfast: ModelMeal
+    lunch: ModelMeal
+    dinner: ModelMeal
+    snacks: ModelMeal
+
+
+class ModelWorkoutPlan(BaseModel):
+    schedule: list[ModelPlanDay]
+
+
+class ModelPlanOutput(BaseModel):
+    mealPlan: ModelMealPlan
+    workoutPlan: ModelWorkoutPlan
+    notes: str
+
+
 class PlanGenerationError(Exception):
     pass
 
@@ -268,30 +306,41 @@ def generate_plan(request: PlanRequest, sources: list[dict]) -> PlanOutput:
     model = build_model()
     base_prompt = plan_prompt(request, sources)
     last_error: Exception | None = None
-    retry_violations: list[str] = []
+    retry_issues: list[str] = []
     for _attempt in range(2):
         try:
             prompt = base_prompt
-            if retry_violations:
+            if retry_issues:
                 prompt += (
-                    "\n\nRETRY REQUIREMENTS: The previous output failed these specific checks. "
-                    "Correct every item before returning the structured plan:\n- "
-                    + "\n- ".join(retry_violations)
+                    "\n\nRETRY REQUIREMENTS: The previous output had these schema errors and/or "
+                    "safety violations. Correct every item before returning the structured plan:\n- "
+                    + "\n- ".join(retry_issues)
                 )
-            structured = model.with_structured_output(PlanOutput, method="json_schema")
+            structured = model.with_structured_output(ModelPlanOutput, method="json_schema")
             output = structured.invoke(prompt)
-            if not isinstance(output, PlanOutput):
-                output = PlanOutput.model_validate(output)
+            candidate = output.model_dump() if isinstance(output, BaseModel) else output
+            try:
+                output = PlanOutput.model_validate(candidate)
+            except Exception as validation_error:
+                if hasattr(validation_error, "errors"):
+                    details = validation_error.errors()
+                    retry_issues = [
+                        f"schema error at {'.'.join(str(part) for part in issue.get('loc', ())) or 'output'}: {issue.get('msg', 'invalid value')}"
+                        for issue in details
+                    ]
+                else:
+                    retry_issues = ["schema error: output did not match the required plan fields"]
+                raise
             violations = plan_violations(output, request)
             if violations:
                 logger.info("plan validation violations=%s", "; ".join(violations))
-                retry_violations = violations
+                retry_issues = violations
                 raise ValueError("plan failed deterministic checks")
             return output
         except Exception as error:
             if is_quota_error(error):
                 raise
             last_error = error
-            if not retry_violations:
-                retry_violations = ["The previous output did not match the required structured schema."]
+            if not retry_issues:
+                retry_issues = [f"schema error: {type(error).__name__}"]
     raise PlanGenerationError("plan did not pass validation after one retry") from last_error
