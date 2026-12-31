@@ -19,6 +19,7 @@ export default function PlannerForm({ profile, setProfile, calories, loading, on
           <button type="button" className="ghost-btn" disabled={loading || !hasActivePlan} onClick={onRegenerate}>Regenerate</button>
         </div>
       </div>
+      {loading && <p className="muted" role="status">This can take up to 3 minutes.</p>}
     </form>
   );
 }

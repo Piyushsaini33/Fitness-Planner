@@ -13,6 +13,7 @@ from app.coaching import (
     calculate_metrics,
     generate_coach_output,
 )
+from app import planning
 from app.planning import (
     PlanDay,
     PlanGenerationError,
@@ -23,6 +24,8 @@ from app.planning import (
     MealPlan,
     WorkoutPlan,
     ModelPlanOutput,
+    PLAN_MODEL_MAX_ATTEMPTS,
+    PLAN_MODEL_TIMEOUT_SECONDS,
     generate_plan,
     plan_violations,
     restriction_terms,
@@ -182,7 +185,8 @@ def test_plan_retries_once_after_rule_failure_then_accepts_valid_output(monkeypa
 
         prompts = []
 
-        def invoke(self, prompt):
+        def invoke(self, prompt, **call_options):
+            assert call_options == {"timeout": 25.0, "max_retries": 2}
             self.prompts.append(prompt)
             self.calls += 1
             return invalid if self.calls == 1 else valid
@@ -196,7 +200,7 @@ def test_plan_retries_once_after_rule_failure_then_accepts_valid_output(monkeypa
     assert "meal calories are outside 10 percent of target" in fake.prompts[1]
 
 
-def test_plan_uses_unconstrained_model_schema_then_strictly_validates_retry(monkeypatch):
+def test_plan_uses_unconstrained_model_schema_then_strictly_validates_retry(monkeypatch, caplog):
     class FakeModel:
         calls = 0
         prompts = []
@@ -212,7 +216,8 @@ def test_plan_uses_unconstrained_model_schema_then_strictly_validates_retry(monk
             assert "maximum" not in str(schema_json)
             return self
 
-        def invoke(self, prompt):
+        def invoke(self, prompt, **call_options):
+            assert call_options == {"timeout": 25.0, "max_retries": 2}
             self.prompts.append(prompt)
             self.calls += 1
             value = plan_output().model_dump()
@@ -222,10 +227,14 @@ def test_plan_uses_unconstrained_model_schema_then_strictly_validates_retry(monk
 
     fake = FakeModel()
     monkeypatch.setattr("app.planning.build_model", lambda: fake)
-    output = generate_plan(profile(), [{"title": "guide.pdf", "page": 1, "text": "Guide"}])
+    with caplog.at_level(logging.INFO, logger="ai-service.plan"):
+        output = generate_plan(profile(), [{"title": "guide.pdf", "page": 1, "text": "Guide"}])
     assert isinstance(output, PlanOutput)
     assert fake.calls == 2
     assert "schema error at workoutPlan.schedule" in fake.prompts[1]
+    assert "plan model attempt=1 elapsed_ms=" in caplog.text
+    assert "plan retrying attempt=2 reason=schema_validation_error" in caplog.text
+    assert "profile" not in caplog.text.casefold()
 
 
 def test_plan_safe_error_after_two_invalid_outputs(monkeypatch):
@@ -235,7 +244,8 @@ def test_plan_safe_error_after_two_invalid_outputs(monkeypatch):
         def with_structured_output(self, _schema, method):
             return self
 
-        def invoke(self, _prompt):
+        def invoke(self, _prompt, **call_options):
+            assert call_options == {"timeout": 25.0, "max_retries": 2}
             self.calls += 1
             return plan_output(calories_each=300)
 
@@ -246,7 +256,38 @@ def test_plan_safe_error_after_two_invalid_outputs(monkeypatch):
     assert fake.calls == 2
 
 
-def test_plan_route_requires_secret_and_returns_same_shape(monkeypatch):
+def test_plan_model_uses_low_thinking_level(monkeypatch):
+    captured = {}
+
+    def fake_model(**options):
+        captured.update(options)
+        return object()
+
+    monkeypatch.setattr(planning, "LLM_MODEL", "test-model")
+    monkeypatch.setattr(planning, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(planning, "ChatGoogleGenerativeAI", fake_model)
+    planning.build_model()
+    assert captured["thinking_level"] == "low"
+    assert captured["temperature"] == 0
+    assert PLAN_MODEL_TIMEOUT_SECONDS * PLAN_MODEL_MAX_ATTEMPTS * 2 + 35 < 180
+
+
+def test_plan_uses_low_thinking_budget_for_25_series(monkeypatch):
+    captured = {}
+
+    def fake_model(**options):
+        captured.update(options)
+        return object()
+
+    monkeypatch.setattr(planning, "LLM_MODEL", "gemini-2.5-flash")
+    monkeypatch.setattr(planning, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(planning, "ChatGoogleGenerativeAI", fake_model)
+    planning.build_model()
+    assert captured["thinking_budget"] == 128
+    assert "thinking_level" not in captured
+
+
+def test_plan_route_requires_secret_and_returns_same_shape(monkeypatch, caplog):
     auth(monkeypatch)
     monkeypatch.setattr(main, "WEAK_EVIDENCE_THRESHOLD", 0.55)
     monkeypatch.setattr(main, "retrieve_chunks", lambda query: [{
@@ -255,10 +296,14 @@ def test_plan_route_requires_secret_and_returns_same_shape(monkeypatch):
     expected = plan_output()
     monkeypatch.setattr(main, "generate_plan", lambda _request, _sources: expected)
 
-    response = client.post("/plan", headers=HEADERS, json=profile().model_dump())
+    with caplog.at_level(logging.INFO, logger="ai-service.ask"):
+        response = client.post("/plan", headers=HEADERS, json=profile().model_dump())
     assert response.status_code == 200
     assert set(response.json()) == {"mealPlan", "workoutPlan", "notes"}
     assert len(response.json()["workoutPlan"]["schedule"]) == 7
+    assert "plan retrieval elapsed_ms=" in caplog.text
+    assert "outcome=success" in caplog.text
+    assert "age" not in caplog.text.casefold()
 
 
 def test_plan_route_rejects_underage_weight_loss_before_retrieval(monkeypatch):

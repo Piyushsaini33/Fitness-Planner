@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import logging
+from time import perf_counter
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -14,6 +15,8 @@ from .config import GEMINI_API_KEY, LLM_MODEL
 from .rag import is_quota_error
 
 logger = logging.getLogger("ai-service.plan")
+PLAN_MODEL_TIMEOUT_SECONDS = 25.0
+PLAN_MODEL_MAX_ATTEMPTS = 2
 
 
 class StrictModel(BaseModel):
@@ -312,7 +315,13 @@ def plan_prompt(request: PlanRequest, sources: list[dict]) -> str:
 def build_model():
     if not LLM_MODEL:
         raise RuntimeError("model configuration is unavailable")
-    return ChatGoogleGenerativeAI(model=LLM_MODEL, api_key=GEMINI_API_KEY, temperature=0)
+    thinking_settings = {"thinking_budget": 128} if "2.5" in LLM_MODEL.casefold() else {"thinking_level": "low"}
+    return ChatGoogleGenerativeAI(
+        model=LLM_MODEL,
+        api_key=GEMINI_API_KEY,
+        temperature=0,
+        **thinking_settings,
+    )
 
 
 def generate_plan(request: PlanRequest, sources: list[dict]) -> PlanOutput:
@@ -320,7 +329,7 @@ def generate_plan(request: PlanRequest, sources: list[dict]) -> PlanOutput:
     base_prompt = plan_prompt(request, sources)
     last_error: Exception | None = None
     retry_issues: list[str] = []
-    for _attempt in range(2):
+    for attempt in range(1, 3):
         try:
             prompt = base_prompt
             if retry_issues:
@@ -329,12 +338,23 @@ def generate_plan(request: PlanRequest, sources: list[dict]) -> PlanOutput:
                     "safety violations. Correct every item before returning the structured plan:\n- "
                     + "\n- ".join(retry_issues)
                 )
+            started = perf_counter()
             structured = model.with_structured_output(ModelPlanOutput, method="json_schema")
-            output = structured.invoke(prompt)
+            output = structured.invoke(
+                prompt,
+                timeout=PLAN_MODEL_TIMEOUT_SECONDS,
+                max_retries=PLAN_MODEL_MAX_ATTEMPTS,
+            )
+            model_elapsed_ms = (perf_counter() - started) * 1000
             candidate = output.model_dump() if isinstance(output, BaseModel) else output
             try:
                 output = PlanOutput.model_validate(candidate)
             except Exception as validation_error:
+                logger.info(
+                    "plan model attempt=%d elapsed_ms=%.0f outcome=schema_error",
+                    attempt,
+                    model_elapsed_ms,
+                )
                 if hasattr(validation_error, "errors"):
                     details = validation_error.errors()
                     retry_issues = [
@@ -343,17 +363,51 @@ def generate_plan(request: PlanRequest, sources: list[dict]) -> PlanOutput:
                     ]
                 else:
                     retry_issues = ["schema error: output did not match the required plan fields"]
-                raise
+                last_error = validation_error
+                if attempt < 2:
+                    logger.info("plan retrying attempt=%d reason=schema_validation_error", attempt + 1)
+                    continue
+                break
             violations = plan_violations(output, request)
             if violations:
+                logger.info(
+                    "plan model attempt=%d elapsed_ms=%.0f outcome=safety_violations count=%d",
+                    attempt,
+                    model_elapsed_ms,
+                    len(violations),
+                )
                 logger.info("plan validation violations=%s", "; ".join(violations))
                 retry_issues = violations
-                raise ValueError("plan failed deterministic checks")
+                last_error = ValueError("plan failed deterministic checks")
+                if attempt < 2:
+                    logger.info("plan retrying attempt=%d reason=safety_violations", attempt + 1)
+                    continue
+                break
+            logger.info(
+                "plan model attempt=%d elapsed_ms=%.0f outcome=validated",
+                attempt,
+                model_elapsed_ms,
+            )
             return output
         except Exception as error:
             if is_quota_error(error):
+                elapsed_ms = (perf_counter() - started) * 1000
+                logger.info(
+                    "plan model attempt=%d elapsed_ms=%.0f outcome=quota_error",
+                    attempt,
+                    elapsed_ms,
+                )
                 raise
             last_error = error
             if not retry_issues:
                 retry_issues = [f"schema error: {type(error).__name__}"]
+            elapsed_ms = (perf_counter() - started) * 1000
+            logger.info(
+                "plan model attempt=%d elapsed_ms=%.0f outcome=model_error type=%s",
+                attempt,
+                elapsed_ms,
+                type(error).__name__,
+            )
+            if attempt < 2:
+                logger.info("plan retrying attempt=%d reason=model_error", attempt + 1)
     raise PlanGenerationError("plan did not pass validation after one retry") from last_error

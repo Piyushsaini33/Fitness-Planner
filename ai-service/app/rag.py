@@ -45,6 +45,7 @@ def query_embedder():
         google_api_key=GEMINI_API_KEY,
         task_type="RETRIEVAL_QUERY",
         output_dimensionality=EMBEDDING_DIM,
+        client_args={"timeout": 10.0},
     )
 
 

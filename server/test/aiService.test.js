@@ -4,7 +4,9 @@ const {
   askAiService,
   callAiService,
   generateAiPlan,
-  getAiCoach
+  getAiCoach,
+  AI_TIMEOUT_MS,
+  PLAN_TIMEOUT_MS
 } = require("../src/services/aiPlanService");
 
 const originalFetch = global.fetch;
@@ -30,10 +32,6 @@ function jsonResponse(data, status = 200) {
 
 test("plan, ask and coach requests use the internal service secret header", async () => {
   const requests = [];
-  global.fetch = async (url, options) => {
-    requests.push({ url, options, payload: JSON.parse(options.body) });
-    return jsonResponse({ answer: "grounded", sources: [] });
-  };
 
   const plan = {
     mealPlan: {
@@ -69,6 +67,28 @@ test("plan, ask and coach requests use the internal service secret header", asyn
     assert.ok(options.signal instanceof AbortSignal);
   }
   assert.deepEqual(requests[1].payload, { question: "What is a safe activity goal?" });
+});
+
+test("only plan requests use the extended 180-second timeout", () => {
+  assert.equal(AI_TIMEOUT_MS, 90_000);
+  assert.equal(PLAN_TIMEOUT_MS, 180_000);
+});
+
+test("plan generation alone passes the extended timeout to its request", async () => {
+  const delays = [];
+  const originalSetTimeout = global.setTimeout;
+  const originalClearTimeout = global.clearTimeout;
+  global.setTimeout = (_callback, delay) => { delays.push(delay); return 1; };
+  global.clearTimeout = () => {};
+  global.fetch = async () => jsonResponse({});
+  try {
+    await assert.rejects(generateAiPlan({}), /invalid shape/);
+    await askAiService("What is a safe activity goal?");
+  } finally {
+    global.setTimeout = originalSetTimeout;
+    global.clearTimeout = originalClearTimeout;
+  }
+  assert.deepEqual(delays, [180_000, 90_000]);
 });
 
 test("AI service 429 and 502 errors have clear messages", async () => {

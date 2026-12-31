@@ -2,6 +2,7 @@ const { aiPlanSchema } = require("../schemas/planSchemas");
 const AppError = require("../utils/AppError");
 
 const AI_TIMEOUT_MS = 90_000;
+const PLAN_TIMEOUT_MS = 180_000;
 
 function getServiceConfig() {
   const baseUrl = (process.env.AI_SERVICE_URL || "").trim().replace(/\/+$/, "");
@@ -14,10 +15,10 @@ function getServiceConfig() {
   return { baseUrl, secret };
 }
 
-async function callAiService(path, payload) {
+async function callAiService(path, payload, { timeoutMs = AI_TIMEOUT_MS } = {}) {
   const { baseUrl, secret } = getServiceConfig();
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   let response;
 
   try {
@@ -67,7 +68,7 @@ async function callAiService(path, payload) {
 }
 
 async function generateAiPlan(profile) {
-  const data = await callAiService("/plan", profile);
+  const data = await callAiService("/plan", profile, { timeoutMs: PLAN_TIMEOUT_MS });
   const validation = aiPlanSchema.safeParse(data);
   if (!validation.success) {
     throw new AppError("AI service returned a plan with an invalid shape.", 502, {
@@ -92,5 +93,7 @@ module.exports = {
   generateAiPlan,
   askAiService,
   getAiCoach,
-  callAiService
+  callAiService,
+  AI_TIMEOUT_MS,
+  PLAN_TIMEOUT_MS
 };

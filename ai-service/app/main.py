@@ -1,6 +1,7 @@
 import logging
 import hmac
 import re
+from time import perf_counter
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
@@ -146,7 +147,20 @@ def plan(payload: PlanRequest, _authorized: bool = Depends(require_service_secre
         f"activity level {payload.activity}, declared injury {payload.injury}, available time {payload.time} minutes."
     )
     try:
-        chunks = retrieve_chunks(query)
+        retrieval_started = perf_counter()
+        try:
+            chunks = retrieve_chunks(query)
+        except Exception as error:
+            logger.info(
+                "plan retrieval elapsed_ms=%.0f outcome=error type=%s",
+                (perf_counter() - retrieval_started) * 1000,
+                type(error).__name__,
+            )
+            raise
+        logger.info(
+            "plan retrieval elapsed_ms=%.0f outcome=success",
+            (perf_counter() - retrieval_started) * 1000,
+        )
         top_score = max((float(chunk.get("score", 0)) for chunk in chunks), default=0.0)
         logger.info("plan retrieval top_score=%.4f threshold=%.2f", top_score, WEAK_EVIDENCE_THRESHOLD)
         if is_weak_evidence(chunks, WEAK_EVIDENCE_THRESHOLD):

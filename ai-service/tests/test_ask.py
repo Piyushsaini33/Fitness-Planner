@@ -3,12 +3,24 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main
+from app import main, rag
 from app.rag import cited_source_indices, group_chunks_by_source, references_are_grounded
 
 
 client = TestClient(main.app)
 SECRET = "unit-test-only-secret"
+
+
+def test_query_embedder_has_a_bounded_request_timeout(monkeypatch):
+    captured = {}
+
+    def fake_embedder(**options):
+        captured.update(options)
+        return object()
+
+    monkeypatch.setattr(rag, "GoogleGenerativeAIEmbeddings", fake_embedder)
+    rag.query_embedder()
+    assert captured["client_args"] == {"timeout": 10.0}
 
 
 def authorized(monkeypatch):
